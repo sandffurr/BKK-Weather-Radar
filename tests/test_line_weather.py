@@ -141,7 +141,7 @@ class TestWebhook(unittest.TestCase):
             main.scheduled_radar_job()
             main.scheduled_radar_job()
             send.assert_called_once()
-            self.assertIn("ไม่มีภาพล่าสุดให้ยืนยัน", send.call_args.args[1])
+            self.assertIn("ไม่มีภาพล่าสุดให้ยืนยัน",json.dumps(send.call_args.args[1],ensure_ascii=False))
 
 
 if __name__ == "__main__":

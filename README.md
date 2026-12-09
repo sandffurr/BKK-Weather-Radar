@@ -111,3 +111,13 @@ uploads from an authorized source continue to take priority while recent.
 Open-Meteo แยกจากภาพเรดาร์แถวหมุด ระบบแสดงช่วงที่กลุ่มฝนอาจเข้าใกล้/เคลื่อนพ้น
 เฉพาะเมื่อตรวจภาพหลายเฟรมได้ และไม่ระบุว่าเวลาที่กลุ่มฝนผ่านคือเวลาฝนหยุด
 แจ้งเตือนที่เปิดไว้จะแนบผลเรดาร์เมื่อมีข้อมูล แต่ยังใช้เกณฑ์พยากรณ์และการกันส่งซ้ำเดิม
+
+### LINE Flex cards
+Weather replies and existing automated rain alerts send a single Flex bubble:
+a forecast panel, a separate radar panel, and a link to the weather website.
+Location opt-in, opt-out, delivery conditions and cooldowns are unchanged.
+
+On the existing weather LINE account, the optional Rich Menu offers ดูฝน,
+ตั้งหมุด, and ดูเรดาร์. The one-time startup flag LINE_RICH_MENU_PROVISION=1
+can create and verify this menu without sending any message. It refuses to
+overwrite a different default; disable the flag for subsequent deploys.

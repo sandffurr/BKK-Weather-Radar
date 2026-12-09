@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta, timezone
 from unittest import TestCase
 from unittest.mock import patch
@@ -57,7 +58,8 @@ class LineRadarTests(TestCase):
             current.now.return_value=self.now
             main._line_event(self.event())
             radar.assert_called_once_with(self.point["point"],deadline=4.0)
-            msg=send.call_args.args[1]
+            self.assertEqual("flex",send.call_args.args[1]["type"])
+            msg=json.dumps(send.call_args.args[1],ensure_ascii=False)
             self.assertIn("จำกัดคำขอชั่วคราว",msg)
             self.assertIn("20–35 นาที",msg)
             self.assertIn("pointRadarTitle",msg)
@@ -72,7 +74,8 @@ class LineRadarTests(TestCase):
             main._line_event(self.event(False))
             report.assert_called_once()
             self.assertEqual(2,find.call_count)
-            self.assertNotIn("old result",reply.call_args.args[1])
+            self.assertEqual("flex",reply.call_args.args[1]["type"])
+            self.assertNotIn("old result",json.dumps(reply.call_args.args[1],ensure_ascii=False))
 
     def test_radar_never_starts_a_scheduled_alert(self):
         with patch.object(main,"_load_subscribers",return_value=["not-live"]), \
@@ -93,7 +96,7 @@ class LineRadarTests(TestCase):
             current.now.return_value=self.now
             main.scheduled_point_alerts(self.now)
             push.assert_called_once()
-            self.assertIn("20–35 นาที",push.call_args.args[1])
+            self.assertIn("20–35 นาที",json.dumps(push.call_args.args[1],ensure_ascii=False))
             self.assertTrue(push.call_args.args[2].startswith("point-rain:"))
             push.reset_mock()
             entry.side_effect=[self.point,self.point,None]

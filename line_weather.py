@@ -48,12 +48,12 @@ def visible_radar(radar, now):
     return "เรดาร์หนองแขม: ไม่มีภาพล่าสุดให้ยืนยัน"
 
 
-def weather_summary(weather, radar, now, alert=False):
+def bangkok_model_summary(weather, now, alert=False):
     report = fresh_weather(weather, now)
     if report is None:
-        return f"กรุงเทพฯ: ข้อมูลพยากรณ์ล่าสุดยังไม่พร้อม\n{visible_radar(radar, now)}\n\n{WEB_URL}"
+        return "กรุงเทพฯ: ข้อมูลพยากรณ์ล่าสุดยังไม่พร้อม", []
     title = "🌧️ กรุงเทพฯ | แบบจำลองพบสัญญาณฝน" if alert else "☁️ กรุงเทพฯ | สภาพอากาศจากแบบจำลอง"
-    lines = [title, f"Open-Meteo • {report:%d/%m/%Y %H:%M} น. (เวลาไทย)"]
+    lines = [f"Open-Meteo • {report:%d/%m/%Y %H:%M} น. (เวลาไทย)"]
     amount = number(weather.get("precipitation_mm"))
     interval = number(weather.get("interval_seconds"))
     if amount is not None and amount >= 0 and interval is not None and interval > 0:
@@ -74,8 +74,15 @@ def weather_summary(weather, radar, now, alert=False):
     temp = number(weather.get("temperature_c"))
     if temp is not None:
         lines.append(f"อุณหภูมิ {temp:g} °C")
-    lines.extend([visible_radar(radar, now), "", f"ดูพยากรณ์ตามพื้นที่: {WEB_URL}"])
-    return "\n".join(lines)
+    return title, lines
+
+
+def weather_summary(weather, radar, now, alert=False):
+    title, lines = bangkok_model_summary(weather, now, alert=alert)
+    if not lines:
+        return f"{title}\n{visible_radar(radar, now)}\n\n{WEB_URL}"
+    return "\n".join([title, *lines, visible_radar(radar, now), "",
+                      f"ดูพยากรณ์ตามพื้นที่: {WEB_URL}"])
 
 
 def retry_key(target, episode):

@@ -22,9 +22,10 @@ import tmd_radar
 import point_radar
 import multi_radar
 import radar_previews
-import line_radar
+import line_flex
+import line_rich_menu
 from line_weather import (STATE_LOCK, RainEpisode, local_datetime, read_json, retry_key,
-                          weather_summary, write_json)
+                          write_json)
 
 LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
@@ -119,10 +120,10 @@ def _save_requested_point(target_id, lat, lon):
         return True
 
 
-def send_line_push(to_id: str, text: str, episode: str) -> bool:
+def send_line_push(to_id: str, message: str | dict, episode: str) -> bool:
     if not LINE_CHANNEL_ACCESS_TOKEN:
         return False
-    payload = {"to": to_id, "messages": [{"type": "text", "text": text}]}
+    payload = {"to": to_id, "messages": [line_flex.message_object(message)]}
     try:
         resp = requests.post(
             "https://api.line.me/v2/bot/message/push",
@@ -140,7 +141,7 @@ def send_line_push(to_id: str, text: str, episode: str) -> bool:
     return False
 
 
-def broadcast_line_alert(text: str, episode: str) -> int:
+def broadcast_line_alert(message: str | dict, episode: str) -> int:
     if not LINE_CHANNEL_ACCESS_TOKEN:
         return 0
     count = 0
@@ -149,7 +150,7 @@ def broadcast_line_alert(text: str, episode: str) -> int:
             continue
         if line_episode.delivered(target, episode):
             continue
-        if send_line_push(target, text, episode):
+        if send_line_push(target, message, episode):
             line_episode.mark_delivered(target, episode)
             count += 1
             time.sleep(0.15)
@@ -172,11 +173,7 @@ def _pin_forecast_reply(coords):
         radar=_pin_radar_result(coords,deadline=4.0)
         forecast=f.result()
     now=datetime.now(radar_engine.BKK_TZ)
-    cause=("\nOpen-Meteo จำกัดคำขอชั่วคราว" if forecast.get("reason")=="provider_rate_limited" else "")
-    return ("พยากรณ์ฝนใกล้หมุดที่ส่งไว้\n"
-            +rain_timing.format_line(forecast,now)+cause+"\n\n"
-            +line_radar.format_pin_radar(radar,now,on_demand=True)
-            +"\n\nดูเรดาร์ย้อนหลัง https://bkk-weather-radar.onrender.com/#pointRadarTitle")
+    return line_flex.point_card(forecast, radar, now)
 
 
 def scheduled_point_alerts(now):
@@ -200,10 +197,8 @@ def scheduled_point_alerts(now):
         # lookup must never start an alert or override a last-minute opt-out.
         if _point_entry(target) != point:
             continue
-        radar_text=line_radar.format_pin_radar(radar_result,datetime.now(radar_engine.BKK_TZ),on_demand=False)
-        message = ("🌧️ แนวโน้มฝนใกล้หมุดที่ส่งไว้\n" + rain_timing.format_line(forecast, now)
-                   + ("\n\n"+radar_text if radar_text else "")
-                   + "\nพิมพ์ ปิดแจ้งเตือน เพื่อลบหมุด\nhttps://bkk-weather-radar.onrender.com/")
+        message = line_flex.point_card(
+            forecast, radar_result, now, radar_now=datetime.now(radar_engine.BKK_TZ), alert=True)
         if send_line_push(target, message, "point-rain:"+slot.isoformat()):
             stop = rain_timing.row_time(forecast["stop"]["to"]) if forecast.get("stop") else None
             until = max(now.timestamp()+3600, stop.timestamp() if stop else now.timestamp()+7200)
@@ -231,7 +226,7 @@ def scheduled_radar_job() -> None:
         now = datetime.now(radar_engine.BKK_TZ)
         episode = line_episode.update(weather, now)
         if episode:
-            msg = weather_summary(weather, result, now, alert=True)
+            msg = line_flex.bangkok_card(weather, result, now, alert=True)
             broadcast_line_alert(msg, episode)
         scheduled_point_alerts(now)
     except (ValueError, TypeError, OSError):
@@ -242,6 +237,7 @@ def scheduled_radar_job() -> None:
 async def lifespan(app: FastAPI):
     os.makedirs(radar_engine.RADAR_HISTORY_DIR, exist_ok=True)
     _load_subscribers()
+    line_rich_menu.maybe_provision(LINE_CHANNEL_ACCESS_TOKEN)
     if not scheduler.running:
         scheduler.add_job(
             scheduled_radar_job,
@@ -381,10 +377,10 @@ async def upload_radar_image(
     }
 
 
-def _reply_line(reply_token, text, *, offer_location=False):
+def _reply_line(reply_token, content, *, offer_location=False):
     if not reply_token or not LINE_CHANNEL_ACCESS_TOKEN:
         return
-    message = {"type": "text", "text": text}
+    message = line_flex.message_object(content)
     if offer_location:
         message["quickReply"] = {"items": [{"type": "action",
                                            "action": {"type": "location", "label": "ส่งตำแหน่ง"}}]}
@@ -479,7 +475,7 @@ def _line_event(event):
             weather = radar_engine.fetch_weather_forecast()
             radar = {"timestamp": radar_engine._CACHE.get("last_timestamp"),
                      "latest_image": radar_engine._CACHE.get("last_image_path")}
-            reply = weather_summary(weather, radar, datetime.now(radar_engine.BKK_TZ))
+            reply = line_flex.bangkok_card(weather, radar, datetime.now(radar_engine.BKK_TZ))
     elif command in {"ช่วยเหลือ", "help", "เมนู"}:
         reply = LINE_HELP
     else:

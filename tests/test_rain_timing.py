@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -96,7 +97,7 @@ class LineLocation(unittest.TestCase):
             main.scheduled_point_alerts(NOW+timedelta(minutes=5))
             push.assert_called_once()
             fetch.assert_called_once()
-            self.assertIn("ฝนอาจหยุด",push.call_args.args[1])
+            self.assertIn("ฝนอาจหยุด",json.dumps(push.call_args.args[1],ensure_ascii=False))
             main._set_subscription("one",False)
             main.scheduled_point_alerts(NOW+timedelta(hours=5))
             push.assert_called_once()
