@@ -19,6 +19,7 @@ import advanced
 import rain_timing
 import tmd_radar
 import point_radar
+import multi_radar
 from line_weather import (STATE_LOCK, RainEpisode, local_datetime, read_json, retry_key,
                           weather_summary, write_json)
 
@@ -504,4 +505,13 @@ def radar_point(point: ForecastPoint):
     if not (-90 <= point.lat <= 90 and -180 <= point.lon <= 180):
         raise HTTPException(422, "Invalid coordinates")
     return JSONResponse(point_radar.status(round(point.lat, 3), round(point.lon, 3)),
+                        headers={"Cache-Control":"no-store"})
+
+
+
+@app.post("/api/radar-sources")
+def radar_sources(point: ForecastPoint):
+    if not (-90 <= point.lat <= 90 and -180 <= point.lon <= 180):
+        raise HTTPException(422, "Invalid coordinates")
+    return JSONResponse(multi_radar.compare(round(point.lat,3),round(point.lon,3)),
                         headers={"Cache-Control":"no-store"})

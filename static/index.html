@@ -6,9 +6,15 @@
 <p class="muted" id="rainEtaNote" aria-live="polite"></p>
 <small>กด “ตำแหน่งฉัน” เพื่อใช้ GPS หรือเลือกจุดบนแผนที่ ระบบส่งพิกัดแบบปัดเศษให้ Open-Meteo เพื่อพยากรณ์โดยไม่เก็บเป็นประวัติในเว็บนี้</small>
 </section><section class="panel" aria-labelledby="pointRadarTitle">
-<div class="row"><div><h2 id="pointRadarTitle">กลุ่มฝนใกล้พิกัดจากเรดาร์</h2><small id="pointRadarLocation">กรุงเทพมหานคร</small></div><small id="pointRadarTime">เรดาร์ประกอบ · ทดลอง</small></div>
-<p id="pointRadarStatus" role="status">กำลังโหลดภาพเรดาร์หลายช่วงเวลา</p>
-<p class="muted"><small>คำนวณจาก <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a> ไม่ใช่ภาพหนองแขมด้านล่าง เวลาที่แสดงเป็นเวลารวมภาพ ไม่ใช่เวลาตรวจของแต่ละสถานี จึงไม่ใช้ยืนยันเวลาที่ฝนจะตกหรือหยุด</small></p>
+<div class="row"><div><h2 id="pointRadarTitle">กลุ่มฝนใกล้พิกัดจากเรดาร์หลายแหล่ง</h2><small id="pointRadarLocation">กรุงเทพมหานคร</small></div><small id="pointRadarTime">เรดาร์ตามหมุด · ทดลอง</small></div>
+<p id="pointRadarStatus" role="status">กำลังตรวจเรดาร์รอบหมุด</p>
+<div class="metrics" id="pointRadarSources">
+ <div class="metric" data-radar-source="tmd_composite"><a href="https://weather.tmd.go.th/composite/index_composite.html" target="_blank" rel="noopener">เรดาร์รวมกรมอุตุฯ</a><b data-reading>กำลังโหลด</b><small data-time></small></div>
+ <div class="metric" data-radar-source="nong_khaem"><a href="https://weather.tmd.go.th/bma_nkLoop.php" target="_blank" rel="noopener">สถานีหนองแขม</a><b data-reading>กำลังโหลด</b><small data-time></small></div>
+ <div class="metric" data-radar-source="nong_chok"><a href="https://weather.tmd.go.th/bma_ncLoop.php" target="_blank" rel="noopener">สถานีหนองจอก</a><b data-reading>กำลังโหลด</b><small data-time></small></div>
+ <div class="metric" data-radar-source="rainviewer"><a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a><b data-reading>กำลังโหลด</b><small data-time></small></div>
+</div>
+<p class="muted"><small>แหล่งต่าง ๆ อาจใช้เรดาร์ชุดเดียวกันและอัปเดตไม่พร้อมกัน ภาพเก่าหรือข้อมูลไม่พอจะไม่ถูกนับในสรุป ผลนี้ไม่ใช่เวลาฝนเริ่มหรือหยุด และไม่ใช้ส่ง LINE · <a href="https://radargis.tmd.go.th/" target="_blank" rel="noopener">TMD RadarGIS</a> ยังไม่รวมในการวิเคราะห์</small></p>
 </section><section class="panel"><h2>พยากรณ์รายชั่วโมง · 48 ชั่วโมง</h2><small>กราฟแสดงโอกาสฝน (%) จากแบบจำลอง</small><div class="hours" id="hours"></div></section><div class="columns"><section class="panel"><div class="row"><h2>เรดาร์หนองแขม</h2><button id="play">▶ เล่นย้อนหลัง</button><a id="playFallback" href="https://weather.tmd.go.th/bma_nkLoop.php" target="_blank" rel="noopener" hidden>▶ ดูย้อนหลังจากกรมอุตุฯ</a></div><p class="muted" id="radarStatus">รอภาพเรดาร์</p><img id="radar" alt="ภาพเรดาร์ฝนหนองแขม" hidden><input id="frame" type="range" min="0" max="0" value="0" aria-label="เลือกภาพย้อนหลัง"><small id="frameTime"></small><p id="tmdRadarCredit" hidden><small>ภาพ: สำนักการระบายน้ำ กทม. • <a href="https://weather.tmd.go.th/bma_nkm.php" target="_blank" rel="noopener">เผยแพร่ผ่านกรมอุตุนิยมวิทยา</a></small></p><p><a href="https://weather.bangkok.go.th/radar/RadarHighResolutionNk.aspx" target="_blank" rel="noopener">เปิดเรดาร์ต้นทาง กทม.</a></p></section><section class="panel"><h2>แนวโน้ม 7 วัน</h2><div id="days"></div></section></div><section class="panel"><h2>แผนที่ตำแหน่งพยากรณ์</h2><div id="map" style="height:320px;border-radius:12px"></div><p class="muted">คลิกแผนที่เพื่อเลือกพิกัด · ยังไม่ซ้อนภาพเรดาร์จนกว่าจะสอบเทียบ</p></section><section class="panel"><div class="row"><h2>เปรียบเทียบพยากรณ์จาก 3 แบบจำลอง</h2><button id="advancedRefresh">โหลดการวิเคราะห์</button></div><p class="muted">แต่ละแบบจำลองอาจพยากรณ์ต่างกัน ข้อมูลนี้ไม่ใช่ภาพเรดาร์</p><p id="motion">รอข้อมูลการเคลื่อนตัวจากเรดาร์</p><div id="models"></div><p id="verify" class="muted"></p><p class="muted">LINE: พิมพ์ “แจ้งเตือนตามพิกัด” แล้วส่งหมุดในแชตส่วนตัว หรือพิมพ์ “ปิดแจ้งเตือน” เพื่อลบหมุด</p></section><footer>ข้อมูลพยากรณ์: <a href="https://open-meteo.com/">Open-Meteo</a> · ภาพเรดาร์: สำนักการระบายน้ำ กทม. ใช้เพื่อบริการสาธารณะ ไม่ใช้เชิงพาณิชย์ตามเงื่อนไขต้นทาง ภาพอาจมีสัญญาณรบกวนและไม่ใช่การยืนยันว่าฝนตก ณ พิกัดที่เลือก โปรดติดตามประกาศทางการเมื่อมีสภาพอากาศรุนแรง</footer></main><script>
 const $=id=>document.getElementById(id), fmt=(v,u='')=>v==null?'—':`${v}${u}`, desc=c=>c==null?'ไม่พบข้อมูล':c===0?'ท้องฟ้าแจ่มใส':c<=3?'มีเมฆ':c<=48?'หมอก':c>=95?'พายุฝนฟ้าคะนอง':c>=71&&c<=77?'หิมะ': 'มีฝน';let coords=[13.7563,100.5018], label='กรุงเทพมหานคร',seq=0,frames=[],timer=null;function el(tag,text,cls){let e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}function showFrame(){let f=frames[+$('frame').value];if(f){$('radar').hidden=false;$('radar').src=f;$('frameTime').textContent=f.split('/').pop().replace('radar_','').replace('.jpg','')+' (เวลารับภาพ)'}}$('frame').oninput=showFrame;$('play').onclick=()=>{if(timer){clearInterval(timer);timer=null;$('play').textContent='▶ เล่นย้อนหลัง'}else if(frames.length>1){timer=setInterval(()=>{$('frame').value=(+$('frame').value+1)%frames.length;showFrame()},700);$('play').textContent='Ⅱ หยุด'}};async function load(){let n=++seq;$('status').textContent='กำลังอัปเดต';$('location').textContent=label;try{let r=await fetch(`/api/radar?lat=${coords[0]}&lon=${coords[1]}`);if(!r.ok)throw Error();let d=await r.json();if(n!==seq)return;let w=d.weather||{};$('status').textContent=w.ok?(w.stale?'ข้อมูลสำรอง · ':'ข้อมูลแบบจำลอง · ')+w.observed_at:'ไม่สามารถโหลดข้อมูลอากาศ';$('temp').textContent=fmt(w.temperature_c,'°');$('condition').textContent=desc(w.weather_code);let h=w.hourly||[];let probs=h.slice(0,6).map(x=>x.precipitation_probability).filter(x=>x!=null);$('summary').textContent=probs.length?'โอกาสฝนสูงสุดใน 6 ช่วงชั่วโมงถัดไป '+Math.max(...probs)+'%':'ไม่มีข้อมูลโอกาสฝน';$('metrics').replaceChildren();for(let [k,v] of [['รู้สึกเหมือน',fmt(w.feels_like,'°C')],['ความชื้น',fmt(w.humidity_pct,'%')],['ลม',fmt(w.wind_speed_kmh,' km/h')],['ฝนช่วงล่าสุด '+(w.interval_seconds? w.interval_seconds/60+' นาที':''),fmt(w.rain_mm,' mm')]]){let e=el('div',k,'metric');e.append(el('b',v));$('metrics').append(e)}$('hours').replaceChildren();for(let x of h){let e=el('div',x.time.slice(11),'hour');e.append(el('p',fmt(x.temperature_2m,'°')));let b=el('div','','bar'),i=el('i','');i.style.height=Math.max(0,Math.min(100,x.precipitation_probability??0))+'%';b.append(i);e.append(b,el('small',fmt(x.precipitation_probability,'%')));$('hours').append(e)}$('days').replaceChildren();for(let x of w.daily||[]){let e=el('div','','day');e.append(el('span',x.time.slice(5)),el('span',fmt(x.temperature_2m_min,'°')+' / '+fmt(x.temperature_2m_max,'°')),el('span','ฝน '+fmt(x.precipitation_probability_max,'%')));$('days').append(e)}$('tmdRadarCredit').hidden=true;$('play').hidden=false;$('playFallback').hidden=true;$('frame').disabled=false;$('play').disabled=false;let fallback=d.display_fallback;if(fallback&&fallback.image){if(timer){clearInterval(timer);timer=null;$('play').textContent='▶ เล่นย้อนหลัง'}frames=[];$('frame').disabled=true;$('play').hidden=true;$('playFallback').hidden=false;$('frameTime').textContent='ดูเวลาตรวจที่มุมขวาล่างของภาพ · ภาพย้อนหลังเปิดที่เว็บกรมอุตุฯ';$('radarStatus').textContent='ภาพเรดาร์หนองแขมจากแหล่งสำรอง · ใช้ดูภาพเท่านั้น ไม่ใช้คำนวณเวลาฝน';$('radar').hidden=false;$('radar').src=fallback.image;$('tmdRadarCredit').hidden=false;return;}$('frameTime').textContent='';$('radarStatus').textContent=d.latest_image?'ภาพล่าสุดที่รับ: '+(d.timestamp||'ไม่ทราบเวลา')+' · ไม่ใช่เวลาตรวจวัดที่ยืนยันแล้ว':'ไม่มีภาพเรดาร์';let hr=await fetch('/api/history');let hd=await hr.json();if(n!==seq)return;frames=hd.frames||[];$('frame').disabled=frames.length<2;$('play').disabled=frames.length<2;$('frame').max=Math.max(0,frames.length-1);$('frame').value=$('frame').max;showFrame();if(!frames.length)$('radar').hidden=true}catch(e){if(n===seq){$('status').textContent='โหลดไม่สำเร็จ · ข้อมูลก่อนหน้าอาจเก่า';}}}$('place').onchange=e=>{coords=e.target.value.split(',').map(Number);label=e.target.selectedOptions[0].textContent;load()};$('gps').onclick=()=>navigator.geolocation?navigator.geolocation.getCurrentPosition(p=>{coords=[p.coords.latitude,p.coords.longitude];label='ตำแหน่งของฉัน';load()},()=>$('status').textContent='ไม่สามารถเข้าถึงตำแหน่งได้'):$('status').textContent='เบราว์เซอร์ไม่รองรับ GPS';$('refresh').onclick=load;load();setInterval(load,60000);
 </script><link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"><script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script><script>
@@ -82,38 +88,64 @@ async function loadRainEta(){
 }
 loadRainEta();setInterval(loadRainEta,180000);setInterval(renderRainEta,15000);
 let rdSeq=0,rdData=null,rdKey=null;
-const rdMessage=(text)=>{if($('pointRadarStatus').textContent!==text)$('pointRadarStatus').textContent=text;};
+const radarSources=['tmd_composite','nong_khaem','nong_chok','rainviewer'];
+const radarLabels={tmd_composite:'เรดาร์รวมกรมอุตุฯ',nong_khaem:'หนองแขม',nong_chok:'หนองจอก',rainviewer:'RainViewer'};
+const rdMessage=text=>{if($('pointRadarStatus').textContent!==text)$('pointRadarStatus').textContent=text;};
 function renderPointRadar(){
  if(!rdData)return;
- const d=rdData, date=Date.parse(d.frame_at||''), expiry=Number(d.expires_at)*1000;
- $('pointRadarTime').textContent='เรดาร์ประกอบ · ทดลอง';
- if(d.status==='unavailable'){
-  rdMessage(d.reason==='out_of_area'?'การวิเคราะห์เรดาร์รอบนี้รองรับกรุงเทพฯ และบริเวณใกล้เคียง':
-   'ข้อมูลเรดาร์ไม่พอประเมินพิกัดนี้ตอนนี้ ดูพยากรณ์จากแบบจำลองด้านบนได้');
-  return;
+ const active=[], wet=[], near=[], approaching=[], clear=[];
+ for(const key of radarSources){
+  const item=$('pointRadarSources').querySelector('[data-radar-source="'+key+'"]');
+  const d=rdData.sources?.[key]||{}, at=Date.parse(d.frame_at||'');
+  const fresh=d.status!=='unavailable'&&Number.isFinite(at)&&Number(d.expires_at)*1000>=Date.now();
+  const reason=d.reason||(Number.isFinite(at)&&!fresh?'stale':'feed');
+  const stamp=Number.isFinite(at)?(key==='rainviewer'?'ภาพรวม ':'ภาพเวลา ')+bkkTime.format(at)+' น.':'';
+  let reading;
+  if(!fresh){
+   reading=reason==='stale'?'ภาพหมดอายุ':reason==='out_of_area'||reason==='coverage'?'ประเมินพิกัดนี้ไม่ได้':
+      reason==='timeout'?'แหล่งข้อมูลตอบช้า':'ยังไม่มีภาพที่ยืนยันได้';
+  }else{
+   active.push(key);
+   if(d.status==='near_pin'){
+    near.push(key);wet.push(key);reading='พบกลุ่มฝนในระยะประมาณ '+d.near_km+' กม.';
+   }else if(d.status==='approaching'||d.status==='echo_nearby'){
+    wet.push(key);
+    if(d.status==='approaching')approaching.push(key);
+    reading=(d.status==='approaching'?'มีแนวโน้มเข้าหาจาก':'พบกลุ่มฝน')
+      +(d.direction?'ทาง'+d.direction:'')
+      +(Number.isFinite(d.distance_low)&&Number.isFinite(d.distance_high)?' · '+d.distance_low+'–'+d.distance_high+' กม.':'');
+   }else{
+    clear.push(key);reading='ไม่พบกลุ่มฝนชัดในรัศมี '+d.radius_km+' กม.';
+   }
+  }
+  item.querySelector('[data-reading]').textContent=reading;
+  item.querySelector('[data-time]').textContent=stamp;
  }
- if(!Number.isFinite(date)||!Number.isFinite(expiry)||Date.now()>expiry){
-  rdMessage('ภาพเรดาร์หมดอายุ กำลังรอภาพใหม่');return;
- }
- $('pointRadarTime').textContent='ภาพรวม '+bkkTime.format(date)+' น. ตามเวลาไทย';
- if(d.status==='near_pin')rdMessage('พบสัญญาณกลุ่มฝนภายในประมาณ '+d.near_km+' กม. จากหมุด');
- else if(d.status==='approaching'||d.status==='echo_nearby'){
-  const where='พบกลุ่มฝนทาง'+d.direction+' ห่างหมุดประมาณ '+d.distance_low+'–'+d.distance_high+' กม.';
-  rdMessage(where+(d.status==='approaching'?' · มีแนวโน้มเคลื่อนเข้าหาพื้นที่ที่เลือก':' · ยังประเมินไม่ได้ว่ากำลังเข้าหาหมุด'));
- }else if(d.status==='no_clear_echo')rdMessage('ยังไม่พบกลุ่มฝนที่เห็นชัดในรัศมีประมาณ '+d.radius_km+' กม. จากหมุด');
- else rdMessage('ข้อมูลเรดาร์ไม่พอประเมินพิกัดนี้ตอนนี้');
+ $('pointRadarTime').textContent='มีภาพใช้วิเคราะห์ '+active.length+' จาก '+radarSources.length+' แหล่ง';
+ const names=a=>a.map(k=>radarLabels[k]).join(', ');
+ if(!active.length)rdMessage('ยังไม่มีภาพที่สดและครอบคลุมหมุดนี้ ใช้พยากรณ์จากแบบจำลองด้านบนได้');
+ else if(wet.length&&clear.length)rdMessage('บางแหล่งพบกลุ่มฝน บางแหล่งยังไม่เห็นสัญญาณชัด · ดูเวลาของแต่ละภาพประกอบ');
+ else if(near.length)rdMessage('พบกลุ่มฝนใกล้หมุดจาก '+names(near)+' · ยังไม่ใช่การยืนยันว่าฝนตกที่หมุด');
+ else if(approaching.length)rdMessage(names(approaching)+' เห็นแนวโน้มกลุ่มฝนเคลื่อนเข้าหาพื้นที่ · ยังไม่ระบุเวลาถึงหมุด');
+ else if(wet.length)rdMessage('พบกลุ่มฝนบริเวณใกล้เคียง แต่ยังสรุปไม่ได้ว่ากำลังเข้าหาหมุด');
+ else rdMessage('ในภาพที่ใช้ได้ยังไม่เห็นกลุ่มฝนชัดรอบหมุด · ไม่ได้แปลว่าจะไม่มีฝน');
 }
 async function loadPointRadar(){
  const lat=+coords[0].toFixed(3),lon=+coords[1].toFixed(3),key=lat+','+lon,n=++rdSeq;
  $('pointRadarLocation').textContent=label;
- if(key!==rdKey){rdKey=key;rdData=null;rdMessage('กำลังตรวจภาพเรดาร์ใกล้หมุด');$('pointRadarTime').textContent='เรดาร์ประกอบ · ทดลอง';}
+ if(key!==rdKey){
+  rdKey=key;rdData=null;rdMessage('กำลังตรวจเรดาร์รอบหมุด');
+  $('pointRadarTime').textContent='เรดาร์ตามหมุด · ทดลอง';
+  $('pointRadarSources').querySelectorAll('[data-reading]').forEach(e=>{e.textContent='กำลังโหลด';});
+  $('pointRadarSources').querySelectorAll('[data-time]').forEach(e=>{e.textContent='';});
+ }
  try{
-  const res=await fetch('/api/radar-point',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lat,lon}),cache:'no-store'});
+  const res=await fetch('/api/radar-sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({lat,lon}),cache:'no-store'});
   if(!res.ok)throw Error();
   const d=await res.json();
   if(n===rdSeq){rdData=d;renderPointRadar();}
  }catch(e){
-  if(n===rdSeq){rdData={status:'unavailable'};renderPointRadar();}
+  if(n===rdSeq){rdData={sources:{}};renderPointRadar();}
  }
 }
 loadPointRadar();setInterval(renderPointRadar,15000);
