@@ -15,7 +15,25 @@ Move existing subscriber JSON from static/line_subscribers.json to data/line_sub
 - Three independent model requests via Open-Meteo; availability varies by location and provider.
 - SQLite stores only the V3 model verification data. Use persistent disk and DATA_DIR pointing to it on Render, one worker. Protect database. Verification compares model temperature forecasts to later model analysis, not observed station truth.
 - Live provider access, LINE and browser integration require deployment testing. Do not use as official emergency warning.
-- Existing LINE configuration and subscriber behavior are preserved on this web release. Location-based LINE enrollment is not enabled.
+- Existing LINE target configuration is retained; new subscribers opt in with an explicit command. Location-based LINE enrollment is not enabled.
+
+## LINE notification update
+The scheduled check uses fresh Bangkok Open-Meteo model data, retains the existing
+2 mm threshold per reported model interval, and keeps radar status separate.
+One push per recipient per wet spell; the spell rearms after at least 20 minutes
+of recent below-threshold samples. Stale/unavailable data cannot trigger a push.
+LINE retry keys deduplicate uncertain retries of the same notification.
+
+In the official LINE account's direct chat, send `ฝน`, `สถานะ`,
+`เปิดแจ้งเตือน`, or `ปิดแจ้งเตือน`. Other messages no longer auto-subscribe,
+and unfollow/leave opts out. Existing target configuration is retained.
+Set LINE_STATE_DIR to a persistent, private mounted directory if available to
+retain preferences and alert state across deploys/restarts. Render free service
+storage is ephemeral, so preferences and cooldowns cannot be guaranteed across
+restarts on that plan. The free service can also sleep when idle.
+
+For local LINE regression tests: install `httpx` alongside the app requirements and run
+`python -m unittest discover -s tests -v`. Tests mock LINE and send no real messages.
 
 ## Rain timing by position
 The site lets the visitor choose GPS or a map point, then displays relative
@@ -25,4 +43,24 @@ hourly model data, so the UI displays broad ranges and does not claim minute
 precision. If there is no usable signal or no end in the forecast, an unknown
 state is shown rather than a made-up countdown.
 
-LINE notifications are unchanged.
+LINE location alerts require an explicit command followed by a location pin in
+a private conversation. Coordinates are rounded to 3 decimals, not echoed in
+messages, not put in the browser's weather request URL, and never tracked in
+the background. The selected coordinates are sent to Open-Meteo for forecast
+requests. Opting out removes the stored pin without affecting other recipients.
+The OpenWeather radar map and separate One Call minute forecasts were not
+enabled here. Bangkok tile access requires a valid API key; no plan changes.
+
+On LINE for iOS or Android, the private opt-in prompt includes a location picker.
+The manual location attachment is a fallback when the button is unavailable.
+
+## Official radar image fallback
+When no recent authorized BMA upload is available, the web view displays the
+Nong Khaem station JPEG that TMD republishes:
+https://weather.tmd.go.th/bma_nkm.php. Treat it as a display-only image, credit
+both agencies, and read the original scan time printed in the image. It is not
+written to the app's primary radar history or used for nowcasting or LINE
+decisions. Use this public data noncommercially under source terms.
+BMA server-side access was challenged, so BMA_DIRECT_ENABLED defaults to off;
+toggle it only if BMA confirms a permitted direct access method. Authenticated
+uploads from an authorized source continue to take priority while recent.
