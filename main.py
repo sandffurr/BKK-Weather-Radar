@@ -18,8 +18,8 @@ import radar_engine
 LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
 LINE_NOTIFY_USER_ID = os.getenv("LINE_NOTIFY_USER_ID", "")
-UPLOAD_TOKEN = os.getenv("RADAR_UPLOAD_TOKEN", "change-me-secret")
-SUBSCRIBERS_FILE = os.path.join("static", "line_subscribers.json")
+UPLOAD_TOKEN = os.getenv("RADAR_UPLOAD_TOKEN", "")
+SUBSCRIBERS_FILE = os.path.join("data", "line_subscribers.json")
 
 scheduler = BackgroundScheduler(timezone="Asia/Bangkok")
 _LAST_ALERT_BY_TARGET: dict[str, str] = {}
@@ -118,7 +118,7 @@ def scheduled_radar_job() -> None:
         weather = result.get("weather") or {}
         analysis = result.get("analysis") or {}
 
-        should_alert = bool(analysis.get("alert_recommended")) or bool(weather.get("alert_recommended"))
+        should_alert = weather.get("ok") and not weather.get("stale") and (weather.get("precipitation_mm") or 0) >= 2
         intensity = (
             analysis.get("intensity")
             or weather.get("intensity")
@@ -126,16 +126,16 @@ def scheduled_radar_job() -> None:
             or "แจ้งเตือนสภาพอากาศ"
         )
         wind_summary = analysis.get("upwind_summary") or weather.get("upwind_summary") or "-"
-        rain_1h = weather.get("rain_1h_mm")
+        rain_1h = weather.get("precipitation_mm")
         temp_c = weather.get("temperature_c")
-        source_name = weather.get("source") or "OpenWeatherMap"
+        source_name = weather.get("source") or "Open-Meteo"
 
         if should_alert:
-            alert_key = f"{intensity}|{wind_summary}|{rain_1h}"
+            alert_key = "local-heavy-rain"
             msg = (
                 f"แจ้งเตือนสภาพอากาศ กทม. ({source_name})\n"
                 f"สถานะ: {intensity}\n"
-                f"ฝน 1 ชม.: {rain_1h if rain_1h is not None else '-'} mm\n"
+                f"ฝนช่วงข้อมูลล่าสุด: {rain_1h if rain_1h is not None else '-'} mm\n"
                 f"อุณหภูมิ: {temp_c if temp_c is not None else '-'} °C\n"
                 f"ลม: {wind_summary}\n"
                 f"เวลา: {result.get('timestamp')}"
@@ -206,6 +206,8 @@ def api_health():
 
 @app.get("/api/radar")
 def get_radar(lat: float = 13.7563, lon: float = 100.5018, force_fetch: bool = False):
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise HTTPException(422, "Invalid coordinates")
     has_cached_image = (
         radar_engine._CACHE.get("last_image_path")
         and os.path.exists(str(radar_engine._CACHE["last_image_path"]).lstrip("/"))
@@ -229,10 +231,20 @@ async def upload_radar_image(
     x_radar_token: str | None = Header(default=None),
     wind_deg: float | None = Form(default=None),
 ):
-    if UPLOAD_TOKEN and x_radar_token != UPLOAD_TOKEN:
+    if not UPLOAD_TOKEN or not hmac.compare_digest(x_radar_token or "", UPLOAD_TOKEN):
         raise HTTPException(status_code=401, detail="Invalid upload token")
 
-    raw_bytes = await file.read()
+    raw_bytes = await file.read(10 * 1024 * 1024 + 1)
+    if len(raw_bytes) > 10 * 1024 * 1024:
+        raise HTTPException(413, "Image too large")
+    try:
+        from PIL import Image
+        import io
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            if im.width * im.height > 16000000: raise ValueError()
+            im.verify()
+    except Exception:
+        raise HTTPException(400, "Invalid image")
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Empty image file")
 
@@ -262,6 +274,8 @@ async def line_webhook(request: Request):
     body_bytes = await request.body()
     signature = request.headers.get("X-Line-Signature", "")
 
+    if not LINE_CHANNEL_SECRET:
+        raise HTTPException(503, "LINE not configured")
     if LINE_CHANNEL_SECRET:
         digest = hmac.new(
             LINE_CHANNEL_SECRET.encode("utf-8"),
@@ -338,3 +352,8 @@ async def line_webhook(request: Request):
                     print(f"[LINE Reply Error] {exc}")
 
     return {"status": "ok"}
+
+@app.get("/api/history")
+def history():
+    from pathlib import Path
+    return {"frames": ["/static/radar_history/"+p.name for p in sorted(Path(radar_engine.RADAR_HISTORY_DIR).glob("radar_*.jpg"))[-24:]]}

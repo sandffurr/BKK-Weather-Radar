@@ -7,7 +7,7 @@ RENDER_UPLOAD_URL = os.getenv(
     "RENDER_UPLOAD_URL",
     "https://bkk-weather-radar.onrender.com/api/radar/upload",
 )
-UPLOAD_TOKEN = os.getenv("RADAR_UPLOAD_TOKEN", "change-me-secret")
+UPLOAD_TOKEN = os.getenv("RADAR_UPLOAD_TOKEN", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
 LINE_NOTIFY_USER_ID = os.getenv("LINE_NOTIFY_USER_ID", "")
 INTERVAL_SECONDS = int(os.getenv("SYNC_INTERVAL_SECONDS", "300"))
@@ -48,7 +48,7 @@ def sync_once() -> None:
     resp.raise_for_status()
     print(f"Uploaded OK | {analysis['intensity']} ({analysis['rain_ratio_pct']}%) | {source_url}")
 
-    if analysis.get("alert_recommended"):
+    if os.getenv("SYNC_LINE_ALERTS") == "1" and analysis.get("alert_recommended"):
         state_key = f"{analysis.get('intensity')}|{analysis.get('wind_direction_th')}"
         if state_key != _LAST_ALERT_STATE:
             msg = (
