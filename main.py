@@ -1,10 +1,10 @@
+import base64
 import hashlib
 import hmac
 import json
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Any
 
 import requests
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -79,6 +79,7 @@ async def lifespan(app: FastAPI):
             scheduled_radar_job,
             trigger="interval",
             minutes=5,
+            next_run_time=datetime.now(radar_engine.BKK_TZ),
             id="radar_poll_job",
             replace_existing=True,
         )
@@ -100,6 +101,20 @@ async def serve_index():
     if not os.path.exists(index_path):
         raise HTTPException(status_code=404, detail="static/index.html not found")
     return FileResponse(index_path)
+
+
+@app.get("/api/health")
+def api_health():
+    history_files = []
+    if os.path.isdir(radar_engine.RADAR_HISTORY_DIR):
+        history_files = sorted(os.listdir(radar_engine.RADAR_HISTORY_DIR))
+    return {
+        "cached_image": radar_engine._CACHE.get("last_image_path"),
+        "cached_timestamp": radar_engine._CACHE.get("last_timestamp"),
+        "has_analysis": radar_engine._CACHE.get("last_analysis") is not None,
+        "history_count": len(history_files),
+        "latest_history_file": history_files[-1] if history_files else None,
+    }
 
 
 @app.get("/api/radar")
@@ -166,7 +181,6 @@ async def line_webhook(request: Request):
             body_bytes,
             hashlib.sha256,
         ).digest()
-        import base64
         expected_sig = base64.b64encode(digest).decode("utf-8")
         if not hmac.compare_digest(signature, expected_sig):
             raise HTTPException(status_code=400, detail="Invalid signature")

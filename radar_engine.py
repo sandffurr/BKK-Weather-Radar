@@ -60,20 +60,18 @@ def build_radar_url(now: datetime | None = None) -> str:
 
 
 def extract_radar_image_url_from_html(html_text: str, base_url: str = RADAR_PAGE_URL) -> str:
-    """ค้นหา URL ภาพเรดาร์หนองแขมจาก HTML ของหน้า RadarHighResolutionNk.aspx"""
-    ashx_matches = re.findall(
-        r"""['"]([^'"]*ImageHandlerNongkamHigh\.ashx[^'"]*)['"]""",
-        html_text,
-        flags=re.IGNORECASE,
-    )
-    if ashx_matches:
-        return urljoin(base_url, ashx_matches[0].replace("&amp;", "&"))
-
-    img_matches = re.findall(r"""<img[^>]+src=['"]([^'"]+)['"]""", html_text, flags=re.IGNORECASE)
-    for src in img_matches:
-        lower_src = src.lower()
-        if "nongkam" in lower_src or "radar" in lower_src or "imagehandler" in lower_src:
-            return urljoin(base_url, src.replace("&amp;", "&"))
+    """ค้นหา URL ภาพเรดาร์หนองแขมจาก HTML / JS ของหน้า RadarHighResolutionNk.aspx"""
+    patterns = [
+        r'''['"]([^'"]*ImageHandlerNongkamHigh\.ashx[^'"]*)['"]''',
+        r'''['"]([^'"]*Nongkam[^'"]*\.(?:ashx|png|jpg|jpeg)[^'"]*)['"]''',
+        r'''<img[^>]+src=['"]([^'"]+)['"]''',
+    ]
+    for pat in patterns:
+        matches = re.findall(pat, html_text, flags=re.IGNORECASE)
+        for m in matches:
+            lower_m = m.lower()
+            if any(k in lower_m for k in ("nongkam", "imagehandler", "radar")):
+                return urljoin(base_url, m.replace("&amp;", "&"))
 
     return build_radar_url()
 
@@ -88,6 +86,12 @@ def fetch_radar_bytes_from_aspx(timeout: int = 20) -> tuple[bytes, str]:
 
     img_resp = session.get(img_url, headers=IMAGE_HEADERS, timeout=timeout)
     img_resp.raise_for_status()
+
+    content_type = (img_resp.headers.get("Content-Type") or "").lower()
+    if "text/html" in content_type or len(img_resp.content) < 500:
+        raise ValueError(
+            f"ปลายทางไม่ได้ส่งไฟล์ภาพกลับมา (Content-Type: {content_type}, size: {len(img_resp.content)})"
+        )
 
     pil_img = Image.open(io.BytesIO(img_resp.content)).convert("RGB")
     buf = io.BytesIO()
