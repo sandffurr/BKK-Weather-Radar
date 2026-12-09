@@ -1,246 +1,193 @@
-import os
-import math
 import hashlib
-import requests
+import io
+import math
+import os
+from datetime import datetime, timezone, timedelta
+from typing import Any
+
+import cv2
 import numpy as np
+import requests
 from PIL import Image
-from io import BytesIO
-from datetime import datetime
 
-# ตัวสร้างภาพเรดาร์สถานีหนองแขม
 RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
+OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
-# โฟลเดอร์เก็บภาพเรดาร์ย้อนหลังสำหรับทำภาพเคลื่อนไหวใน Web App
-HISTORY_DIR = "static/radar_history"
-os.makedirs(HISTORY_DIR, exist_ok=True)
+BKK_TZ = timezone(timedelta(hours=7))
+RADAR_HISTORY_DIR = os.path.join("static", "radar_history")
 
-# พิกัดอ้างอิงศูนย์กลางเรดาร์หนองแขมและรัศมีทำการโดยประมาณ (สามารถปรับจูนตามภาพจริงได้)
-RADAR_CENTER_LAT = float(os.getenv("RADAR_CENTER_LAT", "13.7047"))
-RADAR_CENTER_LON = float(os.getenv("RADAR_CENTER_LON", "100.3488"))
-RADAR_RADIUS_KM = float(os.getenv("RADAR_RADIUS_KM", "120.0"))
-MAX_HISTORY_FRAMES = int(os.getenv("MAX_HISTORY_FRAMES", "12"))
+HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://weather.bangkok.go.th/",
+    "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+}
 
-# พิกัดเริ่มต้น: กรุงเทพมหานคร
-DEFAULT_LAT = float(os.getenv("DEFAULT_LAT", "13.7563"))
-DEFAULT_LON = float(os.getenv("DEFAULT_LON", "100.5018"))
-
-
-def build_radar_url() -> str:
-    """สร้าง URL แบบเติม Timestamp ปัจจุบันต่อท้าย ? เพื่อหลีกเลี่ยง Cache"""
-    now = datetime.now()
-    cache_buster = now.strftime("%Y%m%d%H%M%S") + f"{now.microsecond // 10000:02d}"
-    return f"{RADAR_HANDLER_URL}?{cache_buster}"
-
-
-def compute_md5(data: bytes) -> str:
-    """คำนวณค่า MD5 Hash ของไฟล์ภาพเพื่อตรวจจับว่าภาพเปลี่ยนรอบหรือยัง"""
-    return hashlib.md5(data).hexdigest()
+_CACHE: dict[str, Any] = {
+    "last_md5": None,
+    "last_image_path": None,
+    "last_timestamp": None,
+    "last_analysis": None,
+}
 
 
-def get_latest_saved_hash() -> str | None:
-    """อ่านค่า MD5 Hash ของไฟล์เรดาร์ล่าสุดที่เซฟไว้ (ถ้ามี)"""
-    files = sorted(os.listdir(HISTORY_DIR))
-    if not files:
-        return None
-    latest_path = os.path.join(HISTORY_DIR, files[-1])
-    with open(latest_path, "rb") as f:
-        return compute_md5(f.read())
+def build_radar_url(now: datetime | None = None) -> str:
+    """สร้าง URL ภาพเรดาร์หนองแขมความละเอียดสูงพร้อม Timestamp ต่อท้าย"""
+    dt = now or datetime.now(BKK_TZ)
+    sub_sec = f"{int(dt.microsecond / 10000):02d}"
+    stamp = dt.strftime("%Y%m%d%H%M%S") + sub_sec
+    return f"{RADAR_HANDLER_URL}?{stamp}"
 
 
-def cleanup_old_frames(keep: int = MAX_HISTORY_FRAMES) -> None:
-    """ลบภาพเก่าออก เหลือไว้เฉพาะจำนวนเฟรมล่าสุดตามที่กำหนด"""
-    files = sorted(os.listdir(HISTORY_DIR))
-    for old_file in files[:-keep]:
-        try:
-            os.remove(os.path.join(HISTORY_DIR, old_file))
-        except OSError:
-            pass
-
-
-def latlon_to_pixel(lat: float, lon: float, img_width: int, img_height: int) -> tuple[int, int]:
-    """แปลงพิกัด Latitude/Longitude เป็นพิกเซล (x, y) บนภาพเรดาร์"""
-    dy_km = (lat - RADAR_CENTER_LAT) * 111.32
-    dx_km = (lon - RADAR_CENTER_LON) * 111.32 * math.cos(math.radians(RADAR_CENTER_LAT))
-
-    px_per_km_x = (img_width / 2.0) / RADAR_RADIUS_KM
-    px_per_km_y = (img_height / 2.0) / RADAR_RADIUS_KM
-
-    x = int((img_width / 2.0) + (dx_km * px_per_km_x))
-    y = int((img_height / 2.0) - (dy_km * px_per_km_y))
-
-    x = max(0, min(img_width - 1, x))
-    y = max(0, min(img_height - 1, y))
-    return x, y
-
-
-def offset_latlon_by_km(lat: float, lon: float, bearing_deg: float, distance_km: float) -> tuple[float, float]:
-    """
-    คำนวณพิกัดใหม่เมื่อเคลื่อนที่จาก (lat, lon) ไปในทิศ bearing_deg (องศา 0=เหนือ, 90=ตะวันออก)
-    เป็นระยะทาง distance_km กิโลเมตร
-    """
-    earth_radius_km = 6371.0
-    lat1 = math.radians(lat)
-    lon1 = math.radians(lon)
-    bearing = math.radians(bearing_deg)
-
-    lat2 = math.asin(
-        math.sin(lat1) * math.cos(distance_km / earth_radius_km)
-        + math.cos(lat1) * math.sin(distance_km / earth_radius_km) * math.cos(bearing)
-    )
-    lon2 = lon1 + math.atan2(
-        math.sin(bearing) * math.sin(distance_km / earth_radius_km) * math.cos(lat1),
-        math.cos(distance_km / earth_radius_km) - math.sin(lat1) * math.sin(lat2),
-    )
-    return math.degrees(lat2), math.degrees(lon2)
-
-
-def count_rain_pixels_in_area(img_np: np.ndarray, cx: int, cy: int, radius_px: int) -> dict[str, int]:
-    """นับจำนวนพิกเซลสีฝน (หนัก / ปานกลาง / เล็กน้อย) ในพื้นที่วงกลมรอบจุด (cx, cy)"""
-    h, w, _ = img_np.shape
-    r = max(4, radius_px)
-
-    x1 = max(0, cx - r)
-    x2 = min(w, cx + r + 1)
-    y1 = max(0, cy - r)
-    y2 = min(h, cy + r + 1)
-
-    if x1 >= x2 or y1 >= y2:
-        return {"heavy": 0, "moderate": 0, "light": 0}
-
-    roi = img_np[y1:y2, x1:x2]
-
-    # กรองเฉพาะพิกเซลที่อยู่ภายในรัศมีวงกลมจริง
-    yy, xx = np.ogrid[y1:y2, x1:x2]
-    mask = ((xx - cx) ** 2 + (yy - cy) ** 2) <= (r ** 2)
-
-    if not np.any(mask):
-        return {"heavy": 0, "moderate": 0, "light": 0}
-
-    red_ch = roi[:, :, 0][mask]
-    green_ch = roi[:, :, 1][mask]
-    blue_ch = roi[:, :, 2][mask]
-
-    heavy = int(np.sum((red_ch > 200) & (green_ch < 120) & (blue_ch < 80)))
-    moderate = int(np.sum((red_ch > 200) & (green_ch > 180) & (blue_ch < 80)))
-    light = int(np.sum((green_ch > 160) & (red_ch < 120) & (blue_ch < 120)))
-
-    return {"heavy": heavy, "moderate": moderate, "light": light}
-
-
-def get_weather_data(lat: float, lon: float) -> dict:
-    """ดึงข้อมูลสภาพอากาศปัจจุบันและรายชั่วโมงจาก Open-Meteo API"""
-    url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={lat}&longitude={lon}"
-        "&current=temperature_2m,relative_humidity_2m,precipitation,wind_speed_10m,wind_direction_10m"
-        "&hourly=precipitation_probability,precipitation"
-        "&timezone=Asia/Bangkok"
-        "&forecast_days=1"
-    )
-    resp = requests.get(url, timeout=15)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def fetch_radar_bytes() -> tuple[bytes, str]:
-    """ดาวน์โหลดภาพเรดาร์ล่าสุดจาก ImageHandlerNongkam.ashx พร้อม Header มาตรฐาน"""
+def fetch_radar_bytes(timeout: int = 20) -> tuple[bytes, str]:
+    """ดาวน์โหลดไบต์ของภาพเรดาร์ต้นฉบับพร้อมส่ง HTTP Headers"""
     url = build_radar_url()
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Referer": "https://weather.bangkok.go.th/radar/RadarNongkam.aspx",
-    }
-    resp = requests.get(url, headers=headers, timeout=20)
+    resp = requests.get(url, headers=HEADERS, timeout=timeout)
     resp.raise_for_status()
     return resp.content, url
 
 
-def fetch_and_analyze(lat: float = DEFAULT_LAT, lon: float = DEFAULT_LON) -> dict:
-    """
-    ดึงภาพเรดาร์ล่าสุด วิเคราะห์กลุ่มฝนรอบพิกัดและทิศทางต้นลม
-    พร้อมดึงข้อมูลลม/ความชื้นจาก Open-Meteo
-    """
-    raw_bytes, source_url = fetch_radar_bytes()
-    new_hash = compute_md5(raw_bytes)
-    latest_hash = get_latest_saved_hash()
+def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
+    """ดึงข้อมูลสภาพอากาศและลมปัจจุบันจาก Open-Meteo"""
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m,wind_direction_10m,weather_code",
+        "timezone": "Asia/Bangkok",
+    }
+    try:
+        resp = requests.get(OPEN_METEO_URL, params=params, timeout=timeout)
+        resp.raise_for_status()
+        data = resp.json()
+        current = data.get("current", {})
+        return {
+            "ok": True,
+            "temperature_c": current.get("temperature_2m"),
+            "humidity_pct": current.get("relative_humidity_2m"),
+            "precipitation_mm": current.get("precipitation"),
+            "rain_mm": current.get("rain"),
+            "wind_speed_kmh": current.get("wind_speed_10m"),
+            "wind_direction_deg": current.get("wind_direction_10m"),
+            "weather_code": current.get("weather_code"),
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "error": str(exc),
+        }
 
-    img = Image.open(BytesIO(raw_bytes)).convert("RGB")
-    img_np = np.array(img)
+
+def deg_to_compass_th(deg: float | None) -> str:
+    """แปลงองศาทิศทางลมเป็นทิศภาษาไทย"""
+    if deg is None:
+        return "ไม่ทราบทิศ"
+    dirs = [
+        "เหนือ",
+        "ตะวันออกเฉียงเหนือ",
+        "ตะวันออก",
+        "ตะวันออกเฉียงใต้",
+        "ใต้",
+        "ตะวันตกเฉียงใต้",
+        "ตะวันตก",
+        "ตะวันตกเฉียงเหนือ",
+    ]
+    idx = int(((float(deg) % 360) + 22.5) // 45) % 8
+    return dirs[idx]
+
+
+def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict[str, Any]:
+    """วิเคราะห์สัดส่วนพิกเซลกลุ่มฝนและทิศทางต้นลมจากภาพเรดาร์"""
+    pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    img_np = np.array(pil_img)
     h, w, _ = img_np.shape
 
-    is_new_frame = new_hash != latest_hash
-    if is_new_frame:
-        now = datetime.now()
-        filename = f"radar_{now.strftime('%Y%m%d_%H%M%S')}_{now.microsecond // 1000:03d}.jpg"
-        filepath = os.path.join(HISTORY_DIR, filename)
-        img.save(filepath, "JPEG", quality=88)
-        cleanup_old_frames(MAX_HISTORY_FRAMES)
+    # แปลงเป็น HSV เพื่อตรวจจับสีกลุ่มฝน (เขียว เหลือง ส้ม แดง)
+    hsv = cv2.cvtColor(img_np, cv2.COLOR_RGB2HSV)
 
-    history_files = sorted(os.listdir(HISTORY_DIR))
-    latest_filename = history_files[-1] if history_files else None
+    # ช่วงสีโดยประมาณสำหรับกลุ่มฝนบนเรดาร์
+    lower_rain = np.array([25, 60, 70], dtype=np.uint8)
+    upper_rain = np.array([95, 255, 255], dtype=np.uint8)
+    mask_green_yellow = cv2.inRange(hsv, lower_rain, upper_rain)
 
-    # ข้อมูลลมจาก Open-Meteo (wind_direction_10m คือทิศที่ "ลมพัดมา" ในหน่วยองศา)
-    weather_payload = get_weather_data(lat, lon)
-    current = weather_payload.get("current", {})
-    wind_speed = float(current.get("wind_speed_10m") or 0.0)
-    wind_from_deg = float(current.get("wind_direction_10m") or 0.0)
+    lower_heavy = np.array([0, 90, 90], dtype=np.uint8)
+    upper_heavy = np.array([24, 255, 255], dtype=np.uint8)
+    mask_orange_red = cv2.inRange(hsv, lower_heavy, upper_heavy)
 
-    # พิกัดจุดเป้าหมายบนภาพเรดาร์
-    cx, cy = latlon_to_pixel(lat, lon, w, h)
-    local_radius_px = max(5, int((w / 2.0) * (15.0 / RADAR_RADIUS_KM)))
-    local_rain = count_rain_pixels_in_area(img_np, cx, cy, local_radius_px)
+    rain_mask = cv2.bitwise_or(mask_green_yellow, mask_orange_red)
+    rain_pixels = int(np.count_nonzero(rain_mask))
+    heavy_pixels = int(np.count_nonzero(mask_orange_red))
+    total_pixels = max(w * h, 1)
+    rain_ratio_pct = round((rain_pixels / total_pixels) * 100, 3)
 
-    # ตรวจสอบพื้นที่ "ต้นลม" ห่างออกไปประมาณ 15 กม. ในทิศที่ลมพัดมา (wind_from_deg)
-    upwind_dist_km = 15.0
-    up_lat, up_lon = offset_latlon_by_km(lat, lon, wind_from_deg, upwind_dist_km)
-    ux, uy = latlon_to_pixel(up_lat, up_lon, w, h)
-    upwind_radius_px = max(5, int((w / 2.0) * (12.0 / RADAR_RADIUS_KM)))
-    upwind_rain = count_rain_pixels_in_area(img_np, ux, uy, upwind_radius_px)
+    if heavy_pixels > 800 or rain_ratio_pct >= 2.0:
+        intensity = "ฝนหนักถึงปานกลาง"
+        alert_recommended = True
+    elif rain_pixels > 250 or rain_ratio_pct >= 0.3:
+        intensity = "ฝนเล็กน้อยถึงปานกลาง"
+        alert_recommended = True
+    else:
+        intensity = "ไม่พบกลุ่มฝนเด่นชัด"
+        alert_recommended = False
 
-    # ประเมินเวลาโดยประมาณที่กลุ่มฝนต้นลมอาจเคลื่อนตัวมาถึง (หากความเร็วลม > 3 km/h)
-    eta_minutes = None
-    if wind_speed > 3.0 and (upwind_rain["heavy"] > 10 or upwind_rain["moderate"] > 15):
-        eta_minutes = int(round((upwind_dist_km / wind_speed) * 60))
+    wind_dir_th = deg_to_compass_th(wind_deg)
+    upwind_hint = f"ลมจากทิศ{wind_dir_th}" if wind_deg is not None else "รอข้อมูลทิศลม"
 
-    # สรุปสถานะและเงื่อนไขการแจ้งเตือน
-    status = "ปกติ: ไม่พบกลุ่มฝนเด่นชัดในรัศมี 15 กม."
-    alert = False
-
-    if local_rain["heavy"] > 15:
-        status = "แจ้งเตือน: พบกลุ่มฝนตกหนักใกล้พิกัด"
-        alert = True
-    elif local_rain["moderate"] > 25:
-        status = "เฝ้าระวัง: พบกลุ่มฝนปานกลางใกล้พิกัด"
-        alert = True
-    elif upwind_rain["heavy"] > 10 or upwind_rain["moderate"] > 15:
-        if eta_minutes is not None:
-            status = f"เฝ้าระวัง: พบกลุ่มฝนทางต้นลม คาดว่าอาจถึงใน ~{eta_minutes} นาที"
-        else:
-            status = "เฝ้าระวัง: พบกลุ่มฝนในทิศทางต้นลม"
-        alert = True
-    elif local_rain["light"] > 40 or upwind_rain["light"] > 50:
-        status = "มีกลุ่มฝนเล็กน้อยในพื้นที่ใกล้เคียงหรือทิศต้นลม"
+    # คำนวณจุดศูนย์กลางมวลของกลุ่มฝน (ถ้ามี)
+    ys, xs = np.where(rain_mask > 0)
+    centroid = None
+    distance_from_center_px = None
+    if len(xs) > 0:
+        cx = float(np.mean(xs))
+        cy = float(np.mean(ys))
+        centroid = {"x": round(cx, 1), "y": round(cy, 1)}
+        distance_from_center_px = round(math.hypot(cx - (w / 2.0), cy - (h / 2.0)), 1)
 
     return {
-        "timestamp": datetime.now().strftime("%H:%M น."),
-        "source_url": source_url,
-        "is_new_frame": is_new_frame,
-        "latest_image": f"/static/radar_history/{latest_filename}" if latest_filename else "",
-        "history_images": [f"/static/radar_history/{f}" for f in history_files],
-        "pixel_pos": {
-            "x_pct": round((cx / w) * 100, 2),
-            "y_pct": round((cy / h) * 100, 2),
-        },
-        "upwind_pos": {
-            "x_pct": round((ux / w) * 100, 2),
-            "y_pct": round((uy / h) * 100, 2),
-            "distance_km": upwind_dist_km,
-            "eta_minutes": eta_minutes,
-        },
-        "analysis": {
-            "status": status,
-            "alert": alert,
-            "local_rain": local_rain,
-            "upwind_rain": upwind_rain,
-        },
-        "weather": current,
+        "image_size": {"width": w, "height": h},
+        "rain_pixels": rain_pixels,
+        "heavy_pixels": heavy_pixels,
+        "rain_ratio_pct": rain_ratio_pct,
+        "intensity": intensity,
+        "alert_recommended": alert_recommended,
+        "wind_direction_th": wind_dir_th,
+        "upwind_summary": upwind_hint,
+        "centroid": centroid,
+        "distance_from_center_px": distance_from_center_px,
     }
+
+
+def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
+    """บันทึกภาพเรดาร์ลงโฟลเดอร์ static/radar_history และคืนพาธเว็บ"""
+    os.makedirs(RADAR_HISTORY_DIR, exist_ok=True)
+    filename = f"radar_{timestamp_str}.jpg"
+    full_path = os.path.join(RADAR_HISTORY_DIR, filename)
+
+    pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+    pil_img.save(full_path, format="JPEG", quality=88)
+
+    # เก็บไฟล์ย้อนหลังสูงสุด 24 ไฟล์เพื่อไม่ให้พื้นที่เต็ม
+    files = sorted(
+        [f for f in os.listdir(RADAR_HISTORY_DIR) if f.startswith("radar_") and f.endswith(".jpg")]
+    )
+    if len(files) > 24:
+        for old_file in files[:-24]:
+            try:
+                os.remove(os.path.join(RADAR_HISTORY_DIR, old_file))
+            except OSError:
+                pass
+
+    return f"/static/radar_history/{filename}"
+
+
+def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, Any]:
+    """ดึงภาพเรดาร์และข้อมูลสภาพอากาศ พร้อมดัก Error ไม่ให้แอปพัง"""
+    now = datetime.now(BKK_TZ)
+    timestamp_display = now.strftime("%Y-%m-%d %H:%M:%S")
+    timestamp_file = now.strftime("%Y%m%d_%H%M%S")
+    weather = fetch_weather_forecast(lat=lat, lon=lon)
+    wind_deg = weather.get("wind_direction_deg") if weather.get("ok") else None
+
+    try:
