@@ -13,8 +13,8 @@ import numpy as np
 import requests
 from PIL import Image
 
-RADAR_PAGE_URL = "https://weather.tmd.go.th/bma_nkLoop.php"
-RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
+RADAR_PAGE_URL = "https://weather.tmd.go.th/bma_nkm.php"
+RADAR_HANDLER_URL = "https://weather.tmd.go.th/bma_nkm.php"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
 BKK_TZ = timezone(timedelta(hours=7))
