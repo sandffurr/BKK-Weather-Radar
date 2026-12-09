@@ -63,10 +63,14 @@ def sync_once() -> None:
         _LAST_ALERT_STATE = None
 
 
-if __name__ == "__main__":
+def run_loop() -> None:
     while True:
         try:
             sync_once()
         except Exception as exc:
             print(f"Sync error: {exc}")
         time.sleep(INTERVAL_SECONDS)
+
+
+if __name__ == "__main__":
+    run_loop()

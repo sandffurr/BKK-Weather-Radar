@@ -1,0 +1,8 @@
+{
+  "name": "BKK Radar & Weather",
+  "short_name": "BKK Radar",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0284c7"
+}

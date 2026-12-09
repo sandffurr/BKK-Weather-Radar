@@ -8,7 +8,7 @@ from datetime import datetime
 
 import requests
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -101,6 +101,14 @@ async def serve_index():
     if not os.path.exists(index_path):
         raise HTTPException(status_code=404, detail="static/index.html not found")
     return FileResponse(index_path)
+
+
+@app.head("/")
+async def head_index():
+    index_path = os.path.join("static", "index.html")
+    if not os.path.exists(index_path):
+        raise HTTPException(status_code=404, detail="static/index.html not found")
+    return Response(status_code=200)
 
 
 @app.get("/api/health")
