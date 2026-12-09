@@ -49,6 +49,7 @@
       border-radius: 8px;
       background: #090d16;
       display: none;
+      margin-top: 12px;
     }
     .status-note {
       color: #cbd5e1;
@@ -134,10 +135,15 @@
           weather.ok && weather.temperature_c !== undefined ? weather.temperature_c + " °C" : "-";
 
         if (data.latest_image) {
+          imgEl.onerror = () => {
+            imgEl.style.display = "none";
+            statusBox.textContent =
+              "โหลดไฟล์ภาพเรดาร์ไม่สำเร็จ (อาจถูกลบหลังรีสตาร์ทเซิร์ฟเวอร์) กรุณารอซิงก์รอบถัดไป";
+          };
           imgEl.src = data.latest_image + "?t=" + Date.now();
           imgEl.style.display = "block";
           statusBox.textContent = data.ok
-            ? "แสดงภาพเรดาร์ล่าสุด"
+            ? (data.cached_upload ? "แสดงภาพเรดาร์ล่าสุด (ซิงก์จากเครื่องภายนอก)" : "แสดงภาพเรดาร์ล่าสุด")
             : "แสดงภาพเรดาร์แคชล่าสุด (การดึงรอบใหม่: " + (data.message || "") + ")";
         } else {
           imgEl.style.display = "none";
