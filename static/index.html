@@ -241,15 +241,21 @@ function renderPointRadar(){
  const hint=windows.map(intervalText).join(' · ');
  const disputed=wet.length&&clear.length?' · บางแหล่งยังไม่เห็นสัญญาณชัด':'';
  const arrivalText=hint?'กลุ่มฝนอาจเข้าใกล้ราว 5 กม. จากหมุด: '+hint+disputed
-   :'ช่วงที่กลุ่มฝนอาจเข้าใกล้จากเรดาร์: ยังประเมินไม่ได้จากภาพที่มี';
+   :near.length?'พบกลุ่มฝนใกล้หมุดแล้วจาก '+names(near)+disputed
+   :!active.length?'รอภาพเรดาร์ล่าสุดที่ครอบคลุมหมุด เพื่อประเมินเวลาเข้าใกล้'
+   :!wet.length?'ภาพล่าสุดยังไม่พบกลุ่มฝนชัดรอบหมุด จึงยังไม่มีเวลาเข้าใกล้'
+   :approaching.length?'กลุ่มฝนมีแนวโน้มเข้าหาหมุด แต่ยังระบุช่วงเวลาเข้าใกล้ไม่ได้'
+   :'พบกลุ่มฝนใกล้เคียง แต่ภาพที่มียังบอกไม่ได้ว่าจะเคลื่อนเข้าหาหมุด';
  const passText=passages.length?'กลุ่มฝนนี้อาจเคลื่อนพ้นพื้นที่รอบหมุด: '+passages.map(intervalText).join(' · ')+' (ไม่ยืนยันว่าฝนหยุด)'
-   :'ช่วงที่กลุ่มฝนอาจเคลื่อนพ้น: ยังประเมินไม่ได้จากภาพที่มี';
+   :!active.length?'รอภาพเรดาร์ล่าสุดเพื่อประเมินเวลาเคลื่อนพ้น'
+   :wet.length?'ยังระบุเวลาเคลื่อนพ้นไม่ได้จากการเคลื่อนที่ของกลุ่มฝนในภาพที่มี'
+   :'ยังไม่พบกลุ่มฝนชัดรอบหมุดให้ประเมินเวลาเคลื่อนพ้น';
  if($('pointRadarArrival').textContent!==arrivalText)$('pointRadarArrival').textContent=arrivalText;
  if($('pointRadarDeparture').textContent!==passText)$('pointRadarDeparture').textContent=passText;
  if(!active.length)rdMessage('ยังไม่มีภาพที่สดและครอบคลุมหมุดนี้ ใช้พยากรณ์จากแบบจำลองด้านบนได้');
  else if(wet.length&&clear.length)rdMessage('บางแหล่งพบกลุ่มฝน บางแหล่งยังไม่เห็นสัญญาณชัด · ดูเวลาของแต่ละภาพประกอบ');
  else if(near.length)rdMessage('พบกลุ่มฝนใกล้หมุดจาก '+names(near)+' · ยังไม่ใช่การยืนยันว่าฝนตกที่หมุด');
- else if(approaching.length)rdMessage(names(approaching)+' เห็นแนวโน้มกลุ่มฝนเคลื่อนเข้าหาพื้นที่ · ยังไม่ระบุเวลาถึงหมุด');
+ else if(approaching.length)rdMessage(names(approaching)+' เห็นแนวโน้มกลุ่มฝนเคลื่อนเข้าหาพื้นที่');
  else if(wet.length)rdMessage('พบกลุ่มฝนบริเวณใกล้เคียง แต่ยังสรุปไม่ได้ว่ากำลังเข้าหาหมุด');
  else rdMessage('ในภาพที่ใช้ได้ยังไม่เห็นกลุ่มฝนชัดรอบหมุด · ไม่ได้แปลว่าจะไม่มีฝน');
 }
@@ -275,6 +281,6 @@ async function loadPointRadar(){
   if(n===rdSeq){rdData={sources:{}};renderPointRadar();}
  }
 }
-loadPointRadar();setInterval(renderPointRadar,15000);
+loadPointRadar();setInterval(loadPointRadar,60000);setInterval(renderPointRadar,15000);
 
 </script></html>
