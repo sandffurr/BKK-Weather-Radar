@@ -13,9 +13,11 @@ import numpy as np
 import requests
 from PIL import Image
 
-RADAR_PAGE_URL = "https://weather.tmd.go.th/bma_nkm.php"
-RADAR_HANDLER_URL = "https://weather.tmd.go.th/bma_nkm.php"
+RADAR_PAGE_URL = "https://weather.bangkok.go.th/radar/RadarHighResolutionNk.aspx"
+RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
+OWM_CURRENT_URL = "https://api.openweathermap.org/data/2.5/weather"
+OWM_FORECAST_URL = "https://api.openweathermap.org/data/2.5/forecast"
 
 BKK_TZ = timezone(timedelta(hours=7))
 RADAR_HISTORY_DIR = os.path.join("static", "radar_history")
@@ -51,8 +53,34 @@ _WEATHER_CACHE: dict[str, Any] = {
 }
 
 
+def _request_with_retry(
+    session_or_requests: Any,
+    method: str,
+    url: str,
+    retries: int = 2,
+    backoff: float = 1.5,
+    **kwargs: Any,
+) -> requests.Response:
+    last_exc: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            resp = session_or_requests.request(method, url, **kwargs)
+            resp.raise_for_status()
+            return resp
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            last_exc = exc
+            if attempt < retries:
+                time.sleep(backoff * (attempt + 1))
+                continue
+            raise
+        except requests.HTTPError:
+            raise
+    if last_exc:
+        raise last_exc
+    raise RuntimeError("Unexpected request failure")
+
+
 def build_radar_url(now: datetime | None = None) -> str:
-    """สร้าง URL ภาพเรดาร์หนองแขมความละเอียดสูงพร้อม Timestamp ต่อท้าย"""
     dt = now or datetime.now(BKK_TZ)
     sub_sec = f"{int(dt.microsecond / 10000):02d}"
     stamp = dt.strftime("%Y%m%d%H%M%S") + sub_sec
@@ -60,11 +88,10 @@ def build_radar_url(now: datetime | None = None) -> str:
 
 
 def extract_radar_image_url_from_html(html_text: str, base_url: str = RADAR_PAGE_URL) -> str:
-    """ค้นหา URL ภาพเรดาร์หนองแขมจาก HTML / JS ของหน้า RadarHighResolutionNk.aspx"""
     patterns = [
-        r'''['"]([^'"]*ImageHandlerNongkamHigh\.ashx[^'"]*)['"]''',
-        r'''['"]([^'"]*Nongkam[^'"]*\.(?:ashx|png|jpg|jpeg)[^'"]*)['"]''',
-        r'''<img[^>]+src=['"]([^'"]+)['"]''',
+        r"""['"]([^'"]*ImageHandlerNongkamHigh\.ashx[^'"]*)['"]""",
+        r"""['"]([^'"]*Nongkam[^'"]*\.(?:ashx|png|jpg|jpeg)[^'"]*)['"]""",
+        r"""<img[^>]+src=['"]([^'"]+)['"]""",
     ]
     for pat in patterns:
         matches = re.findall(pat, html_text, flags=re.IGNORECASE)
@@ -72,21 +99,15 @@ def extract_radar_image_url_from_html(html_text: str, base_url: str = RADAR_PAGE
             lower_m = m.lower()
             if any(k in lower_m for k in ("nongkam", "imagehandler", "radar")):
                 return urljoin(base_url, m.replace("&amp;", "&"))
-
     return build_radar_url()
 
 
 def fetch_radar_bytes_from_aspx(timeout: int = 20) -> tuple[bytes, str]:
-    """เปิดหน้า RadarHighResolutionNk.aspx แกะ URL ภาพจริง แล้วดาวน์โหลดไบต์ภาพ"""
     session = requests.Session()
-    page_resp = session.get(RADAR_PAGE_URL, headers=PAGE_HEADERS, timeout=timeout)
-    page_resp.raise_for_status()
-
+    page_resp = _request_with_retry(session, "GET", RADAR_PAGE_URL, headers=PAGE_HEADERS, timeout=timeout)
     img_url = extract_radar_image_url_from_html(page_resp.text, RADAR_PAGE_URL)
 
-    img_resp = session.get(img_url, headers=IMAGE_HEADERS, timeout=timeout)
-    img_resp.raise_for_status()
-
+    img_resp = _request_with_retry(session, "GET", img_url, headers=IMAGE_HEADERS, timeout=timeout)
     content_type = (img_resp.headers.get("Content-Type") or "").lower()
     if "text/html" in content_type or len(img_resp.content) < 500:
         raise ValueError(
@@ -100,59 +121,10 @@ def fetch_radar_bytes_from_aspx(timeout: int = 20) -> tuple[bytes, str]:
 
 
 def fetch_radar_bytes(timeout: int = 20) -> tuple[bytes, str]:
-    """ดาวน์โหลดไบต์ภาพเรดาร์ โดยเริ่มจากหน้า RadarHighResolutionNk.aspx"""
     return fetch_radar_bytes_from_aspx(timeout=timeout)
 
 
-def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
-    """ดึงข้อมูลสภาพอากาศและลมปัจจุบันจาก Open-Meteo พร้อมระบบแคชชั่วคราว"""
-    cache_key = f"{round(lat, 3)},{round(lon, 3)}"
-    now_ts = time.time()
-
-    if (
-        _WEATHER_CACHE["data"] is not None
-        and _WEATHER_CACHE["key"] == cache_key
-        and (now_ts - _WEATHER_CACHE["ts"]) < WEATHER_TTL_SECONDS
-    ):
-        return _WEATHER_CACHE["data"]
-
-    params = {
-        "latitude": lat,
-        "longitude": lon,
-        "current": "temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m,wind_direction_10m,weather_code",
-        "timezone": "Asia/Bangkok",
-    }
-
-    try:
-        resp = requests.get(OPEN_METEO_URL, params=params, timeout=timeout)
-        resp.raise_for_status()
-        data = resp.json()
-        current = data.get("current", {})
-        result = {
-            "ok": True,
-            "temperature_c": current.get("temperature_2m"),
-            "humidity_pct": current.get("relative_humidity_2m"),
-            "precipitation_mm": current.get("precipitation"),
-            "rain_mm": current.get("rain"),
-            "wind_speed_kmh": current.get("wind_speed_10m"),
-            "wind_direction_deg": current.get("wind_direction_10m"),
-            "weather_code": current.get("weather_code"),
-        }
-        _WEATHER_CACHE["ts"] = now_ts
-        _WEATHER_CACHE["key"] = cache_key
-        _WEATHER_CACHE["data"] = result
-        return result
-    except Exception as exc:
-        if _WEATHER_CACHE["data"] is not None:
-            return _WEATHER_CACHE["data"]
-        return {
-            "ok": False,
-            "error": str(exc),
-        }
-
-
 def deg_to_compass_th(deg: float | None) -> str:
-    """แปลงองศาทิศทางลมเป็นทิศภาษาไทย"""
     if deg is None:
         return "ไม่ทราบทิศ"
     dirs = [
@@ -169,8 +141,143 @@ def deg_to_compass_th(deg: float | None) -> str:
     return dirs[idx]
 
 
+def fetch_openweather(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
+    """ดึงข้อมูลสภาพอากาศปัจจุบันและพยากรณ์ฝนระยะสั้นจาก OpenWeatherMap"""
+    api_key = os.getenv("OPENWEATHER_API_KEY", "").strip()
+    if not api_key:
+        return {"ok": False, "error": "missing_api_key", "message": "ยังไม่ได้ตั้งค่า OPENWEATHER_API_KEY"}
+
+    params = {
+        "lat": lat,
+        "lon": lon,
+        "appid": api_key,
+        "units": "metric",
+        "lang": "th",
+    }
+
+    resp = _request_with_retry(requests, "GET", OWM_CURRENT_URL, params=params, timeout=timeout)
+    data = resp.json()
+
+    main_info = data.get("main", {})
+    wind_info = data.get("wind", {})
+    rain_info = data.get("rain", {})
+    weather_list = data.get("weather", [])
+    weather_desc = weather_list[0].get("description") if weather_list else None
+
+    rain_1h = rain_info.get("1h", 0.0)
+    wind_speed_ms = wind_info.get("speed")
+    wind_speed_kmh = round(float(wind_speed_ms) * 3.6, 1) if wind_speed_ms is not None else None
+    wind_deg = wind_info.get("deg")
+
+    # ประเมินสถานะฝนเบื้องต้นจากปริมาณฝน 1 ชม. และคำอธิบายอากาศ
+    desc_text = (weather_desc or "").lower()
+    if rain_1h >= 10.0 or "หนัก" in desc_text:
+        intensity = "ฝนหนัก (OpenWeatherMap)"
+        alert_recommended = True
+    elif rain_1h > 0.0 or "ฝน" in desc_text:
+        intensity = "มีฝน/ละอองฝน (OpenWeatherMap)"
+        alert_recommended = True
+    else:
+        intensity = "ไม่พบฝนจากสถานีตรวจอากาศ"
+        alert_recommended = False
+
+    # ดึงโอกาสเกิดฝนถัดไปจาก forecast 3-hour (ถ้าเรียกได้)
+    pop_next_pct = None
+    try:
+        f_resp = requests.get(
+            OWM_FORECAST_URL,
+            params={"lat": lat, "lon": lon, "appid": api_key, "units": "metric", "cnt": 2},
+            timeout=timeout,
+        )
+        if f_resp.ok:
+            f_list = f_resp.json().get("list", [])
+            if f_list:
+                pop_next_pct = round(float(f_list[0].get("pop", 0.0)) * 100)
+    except Exception:
+        pass
+
+    wind_dir_th = deg_to_compass_th(wind_deg)
+    return {
+        "ok": True,
+        "source": "OpenWeatherMap",
+        "location_name": data.get("name") or "กรุงเทพมหานคร",
+        "description": weather_desc or "-",
+        "temperature_c": main_info.get("temp"),
+        "feels_like_c": main_info.get("feels_like"),
+        "humidity_pct": main_info.get("humidity"),
+        "rain_1h_mm": rain_1h,
+        "pop_next_pct": pop_next_pct,
+        "wind_speed_kmh": wind_speed_kmh,
+        "wind_direction_deg": wind_deg,
+        "wind_direction_th": wind_dir_th,
+        "upwind_summary": f"ลมจากทิศ{wind_dir_th}" if wind_deg is not None else "รอข้อมูลทิศลม",
+        "intensity": intensity,
+        "alert_recommended": alert_recommended,
+    }
+
+
+def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
+    """ดึงข้อมูลสภาพอากาศ โดยลอง OpenWeatherMap ก่อนและสำรองด้วย Open-Meteo"""
+    cache_key = f"{round(lat, 3)},{round(lon, 3)}"
+    now_ts = time.time()
+
+    if (
+        _WEATHER_CACHE["data"] is not None
+        and _WEATHER_CACHE["key"] == cache_key
+        and (now_ts - _WEATHER_CACHE["ts"]) < WEATHER_TTL_SECONDS
+    ):
+        return _WEATHER_CACHE["data"]
+
+    try:
+        owm = fetch_openweather(lat=lat, lon=lon, timeout=timeout)
+        if owm.get("ok"):
+            _WEATHER_CACHE["ts"] = now_ts
+            _WEATHER_CACHE["key"] = cache_key
+            _WEATHER_CACHE["data"] = owm
+            return owm
+    except Exception:
+        pass
+
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "current": "temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m,wind_direction_10m,weather_code",
+        "timezone": "Asia/Bangkok",
+    }
+
+    try:
+        resp = _request_with_retry(requests, "GET", OPEN_METEO_URL, params=params, timeout=timeout)
+        data = resp.json()
+        current = data.get("current", {})
+        wind_deg = current.get("wind_direction_deg")
+        rain_mm = current.get("rain", 0.0) or 0.0
+        result = {
+            "ok": True,
+            "source": "Open-Meteo",
+            "location_name": "กรุงเทพมหานคร",
+            "description": "ข้อมูลสภาพอากาศจาก Open-Meteo",
+            "temperature_c": current.get("temperature_2m"),
+            "humidity_pct": current.get("relative_humidity_2m"),
+            "precipitation_mm": current.get("precipitation"),
+            "rain_1h_mm": rain_mm,
+            "wind_speed_kmh": current.get("wind_speed_10m"),
+            "wind_direction_deg": wind_deg,
+            "wind_direction_th": deg_to_compass_th(wind_deg),
+            "upwind_summary": f"ลมจากทิศ{deg_to_compass_th(wind_deg)}" if wind_deg is not None else "รอข้อมูลทิศลม",
+            "intensity": "มีฝน (Open-Meteo)" if rain_mm > 0 else "ไม่พบฝนจากสถานีตรวจอากาศ",
+            "alert_recommended": rain_mm > 0,
+        }
+        _WEATHER_CACHE["ts"] = now_ts
+        _WEATHER_CACHE["key"] = cache_key
+        _WEATHER_CACHE["data"] = result
+        return result
+    except Exception as exc:
+        if _WEATHER_CACHE["data"] is not None:
+            return _WEATHER_CACHE["data"]
+        return {"ok": False, "error": str(exc)}
+
+
 def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict[str, Any]:
-    """วิเคราะห์สัดส่วนพิกเซลกลุ่มฝนและทิศทางต้นลมจากภาพเรดาร์"""
     pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     img_np = np.array(pil_img)
     h, w, _ = img_np.shape
@@ -228,7 +335,6 @@ def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict
 
 
 def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
-    """บันทึกภาพเรดาร์ลงโฟลเดอร์ static/radar_history และคืนพาธเว็บ"""
     os.makedirs(RADAR_HISTORY_DIR, exist_ok=True)
     filename = f"radar_{timestamp_str}.jpg"
     full_path = os.path.join(RADAR_HISTORY_DIR, filename)
@@ -250,12 +356,20 @@ def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
 
 
 def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, Any]:
-    """ดึงภาพเรดาร์และข้อมูลสภาพอากาศ พร้อมดัก Error ไม่ให้แอปพัง"""
     now = datetime.now(BKK_TZ)
     timestamp_display = now.strftime("%Y-%m-%d %H:%M:%S")
     timestamp_file = now.strftime("%Y%m%d_%H%M%S")
     weather = fetch_weather_forecast(lat=lat, lon=lon)
     wind_deg = weather.get("wind_direction_deg") if weather.get("ok") else None
+
+    fallback_analysis = {
+        "intensity": weather.get("intensity") if weather.get("ok") else "ไม่พบข้อมูลเรดาร์ชั่วคราว",
+        "alert_recommended": bool(weather.get("alert_recommended")) if weather.get("ok") else False,
+        "wind_direction_th": deg_to_compass_th(wind_deg),
+        "upwind_summary": f"ลมจากทิศ{deg_to_compass_th(wind_deg)}" if wind_deg is not None else "รอข้อมูลทิศลม",
+        "rain_1h_mm": weather.get("rain_1h_mm") if weather.get("ok") else 0.0,
+        "pop_next_pct": weather.get("pop_next_pct") if weather.get("ok") else None,
+    }
 
     try:
         raw_bytes, source_url = fetch_radar_bytes()
@@ -278,6 +392,7 @@ def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, 
 
         return {
             "ok": True,
+            "mode": "radar_image",
             "timestamp": timestamp_display,
             "source_url": source_url,
             "md5": img_md5,
@@ -286,39 +401,14 @@ def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, 
             "weather": weather,
         }
 
-    except requests.HTTPError as exc:
-        status_code = exc.response.status_code if exc.response is not None else "unknown"
-        fallback_analysis = _CACHE["last_analysis"] or {
-            "intensity": "ไม่พบข้อมูลเรดาร์ชั่วคราว",
-            "alert_recommended": False,
-            "wind_direction_th": deg_to_compass_th(wind_deg),
-            "upwind_summary": f"ลมจากทิศ{deg_to_compass_th(wind_deg)}" if wind_deg is not None else "รอข้อมูลทิศลม",
-            "rain_ratio_pct": 0.0,
-        }
-        return {
-            "ok": False,
-            "error": f"radar_http_{status_code}",
-            "message": f"ต้นทางเรดาร์ตอบกลับ HTTP {status_code} (อาจถูกบล็อกคำขอจากเซิร์ฟเวอร์โฮสต์)",
-            "timestamp": timestamp_display,
-            "latest_image": _CACHE["last_image_path"],
-            "analysis": fallback_analysis,
-            "weather": weather,
-        }
-
     except Exception as exc:
-        fallback_analysis = _CACHE["last_analysis"] or {
-            "intensity": "ไม่พบข้อมูลเรดาร์ชั่วคราว",
-            "alert_recommended": False,
-            "wind_direction_th": deg_to_compass_th(wind_deg),
-            "upwind_summary": f"ลมจากทิศ{deg_to_compass_th(wind_deg)}" if wind_deg is not None else "รอข้อมูลทิศลม",
-            "rain_ratio_pct": 0.0,
-        }
         return {
-            "ok": False,
-            "error": "radar_fetch_failed",
-            "message": str(exc),
+            "ok": bool(weather.get("ok")),
+            "mode": "weather_fallback",
+            "error": "radar_unavailable",
+            "message": f"ดึงภาพเรดาร์ตรงไม่ได้ ({exc}) — แสดงข้อมูลสภาพอากาศแทน",
             "timestamp": timestamp_display,
             "latest_image": _CACHE["last_image_path"],
-            "analysis": fallback_analysis,
+            "analysis": _CACHE["last_analysis"] or fallback_analysis,
             "weather": weather,
         }
