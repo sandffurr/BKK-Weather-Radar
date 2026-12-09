@@ -2,6 +2,7 @@ import hashlib
 import io
 import math
 import os
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
@@ -15,6 +16,7 @@ OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
 BKK_TZ = timezone(timedelta(hours=7))
 RADAR_HISTORY_DIR = os.path.join("static", "radar_history")
+WEATHER_TTL_SECONDS = 600  # แคชข้อมูลสภาพอากาศ 10 นาที
 
 HEADERS = {
     "User-Agent": (
@@ -31,6 +33,12 @@ _CACHE: dict[str, Any] = {
     "last_image_path": None,
     "last_timestamp": None,
     "last_analysis": None,
+}
+
+_WEATHER_CACHE: dict[str, Any] = {
+    "ts": 0.0,
+    "key": None,
+    "data": None,
 }
 
 
@@ -51,19 +59,30 @@ def fetch_radar_bytes(timeout: int = 20) -> tuple[bytes, str]:
 
 
 def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
-    """ดึงข้อมูลสภาพอากาศและลมปัจจุบันจาก Open-Meteo"""
+    """ดึงข้อมูลสภาพอากาศและลมปัจจุบันจาก Open-Meteo พร้อมระบบแคชชั่วคราว"""
+    cache_key = f"{round(lat, 3)},{round(lon, 3)}"
+    now_ts = time.time()
+
+    if (
+        _WEATHER_CACHE["data"] is not None
+        and _WEATHER_CACHE["key"] == cache_key
+        and (now_ts - _WEATHER_CACHE["ts"]) < WEATHER_TTL_SECONDS
+    ):
+        return _WEATHER_CACHE["data"]
+
     params = {
         "latitude": lat,
         "longitude": lon,
         "current": "temperature_2m,relative_humidity_2m,precipitation,rain,wind_speed_10m,wind_direction_10m,weather_code",
         "timezone": "Asia/Bangkok",
     }
+
     try:
         resp = requests.get(OPEN_METEO_URL, params=params, timeout=timeout)
         resp.raise_for_status()
         data = resp.json()
         current = data.get("current", {})
-        return {
+        result = {
             "ok": True,
             "temperature_c": current.get("temperature_2m"),
             "humidity_pct": current.get("relative_humidity_2m"),
@@ -73,7 +92,13 @@ def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout:
             "wind_direction_deg": current.get("wind_direction_10m"),
             "weather_code": current.get("weather_code"),
         }
+        _WEATHER_CACHE["ts"] = now_ts
+        _WEATHER_CACHE["key"] = cache_key
+        _WEATHER_CACHE["data"] = result
+        return result
     except Exception as exc:
+        if _WEATHER_CACHE["data"] is not None:
+            return _WEATHER_CACHE["data"]
         return {
             "ok": False,
             "error": str(exc),
@@ -104,10 +129,8 @@ def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict
     img_np = np.array(pil_img)
     h, w, _ = img_np.shape
 
-    # แปลงเป็น HSV เพื่อตรวจจับสีกลุ่มฝน (เขียว เหลือง ส้ม แดง)
     hsv = cv2.cvtColor(img_np, cv2.COLOR_RGB2HSV)
 
-    # ช่วงสีโดยประมาณสำหรับกลุ่มฝนบนเรดาร์
     lower_rain = np.array([25, 60, 70], dtype=np.uint8)
     upper_rain = np.array([95, 255, 255], dtype=np.uint8)
     mask_green_yellow = cv2.inRange(hsv, lower_rain, upper_rain)
@@ -135,7 +158,6 @@ def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict
     wind_dir_th = deg_to_compass_th(wind_deg)
     upwind_hint = f"ลมจากทิศ{wind_dir_th}" if wind_deg is not None else "รอข้อมูลทิศลม"
 
-    # คำนวณจุดศูนย์กลางมวลของกลุ่มฝน (ถ้ามี)
     ys, xs = np.where(rain_mask > 0)
     centroid = None
     distance_from_center_px = None
@@ -168,7 +190,6 @@ def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
     pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     pil_img.save(full_path, format="JPEG", quality=88)
 
-    # เก็บไฟล์ย้อนหลังสูงสุด 24 ไฟล์เพื่อไม่ให้พื้นที่เต็ม
     files = sorted(
         [f for f in os.listdir(RADAR_HISTORY_DIR) if f.startswith("radar_") and f.endswith(".jpg")]
     )
@@ -194,7 +215,11 @@ def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, 
         raw_bytes, source_url = fetch_radar_bytes()
         img_md5 = hashlib.md5(raw_bytes).hexdigest()
 
-        if img_md5 == _CACHE["last_md5"] and _CACHE["last_image_path"] and os.path.exists(_CACHE["last_image_path"].lstrip("/")):
+        if (
+            img_md5 == _CACHE["last_md5"]
+            and _CACHE["last_image_path"]
+            and os.path.exists(_CACHE["last_image_path"].lstrip("/"))
+        ):
             image_url = _CACHE["last_image_path"]
         else:
             image_url = save_radar_snapshot(raw_bytes, timestamp_file)
