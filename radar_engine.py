@@ -8,7 +8,7 @@ from io import BytesIO
 from datetime import datetime
 
 # ตัวสร้างภาพเรดาร์สถานีหนองแขม
-RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkam.ashx"
+RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
 
 # โฟลเดอร์เก็บภาพเรดาร์ย้อนหลังสำหรับทำภาพเคลื่อนไหวใน Web App
 HISTORY_DIR = "static/radar_history"
