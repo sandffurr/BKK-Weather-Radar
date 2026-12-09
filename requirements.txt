@@ -1,7 +1,8 @@
 fastapi
 uvicorn
-apscheduler
+python-multipart
 requests
-opencv-python-headless
 pillow
 numpy
+opencv-python-headless
+apscheduler
