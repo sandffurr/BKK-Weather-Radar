@@ -15,6 +15,8 @@ from fastapi.staticfiles import StaticFiles
 
 import radar_engine
 import advanced
+import rain_timing
+from pydantic import BaseModel
 
 LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
@@ -368,3 +370,16 @@ def history():
 def advanced_api(lat:float=13.7563,lon:float=100.5018):
     if not (-90<=lat<=90 and -180<=lon<=180): raise HTTPException(422,'Invalid coordinates')
     return dict(motion=advanced.nowcast(),models=advanced.models(lat,lon),verification=advanced.verification())
+
+
+class ForecastPoint(BaseModel):
+    lat: float
+    lon: float
+
+
+@app.post("/api/rain-timing")
+def point_rain_timing(point: ForecastPoint):
+    try:
+        return JSONResponse(rain_timing.fetch(point.lat, point.lon), headers={"Cache-Control":"no-store"})
+    except ValueError:
+        raise HTTPException(422, "Invalid coordinates")

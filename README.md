@@ -16,3 +16,13 @@ Move existing subscriber JSON from static/line_subscribers.json to data/line_sub
 - SQLite stores only the V3 model verification data. Use persistent disk and DATA_DIR pointing to it on Render, one worker. Protect database. Verification compares model temperature forecasts to later model analysis, not observed station truth.
 - Live provider access, LINE and browser integration require deployment testing. Do not use as official emergency warning.
 - Existing LINE configuration and subscriber behavior are preserved on this web release. Location-based LINE enrollment is not enabled.
+
+## Rain timing by position
+The site lets the visitor choose GPS or a map point, then displays relative
+start and stop windows. Times are estimates, not observed rainfall or official
+warnings. In Bangkok, Open-Meteo's 15-minute values may come from interpolated
+hourly model data, so the UI displays broad ranges and does not claim minute
+precision. If there is no usable signal or no end in the forecast, an unknown
+state is shown rather than a made-up countdown.
+
+LINE notifications are unchanged.
