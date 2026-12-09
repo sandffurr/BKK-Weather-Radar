@@ -191,3 +191,63 @@ def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, 
     wind_deg = weather.get("wind_direction_deg") if weather.get("ok") else None
 
     try:
+        raw_bytes, source_url = fetch_radar_bytes()
+        img_md5 = hashlib.md5(raw_bytes).hexdigest()
+
+        if img_md5 == _CACHE["last_md5"] and _CACHE["last_image_path"] and os.path.exists(_CACHE["last_image_path"].lstrip("/")):
+            image_url = _CACHE["last_image_path"]
+        else:
+            image_url = save_radar_snapshot(raw_bytes, timestamp_file)
+            _CACHE["last_md5"] = img_md5
+            _CACHE["last_image_path"] = image_url
+
+        analysis = analyze_radar_image(raw_bytes, wind_deg=wind_deg)
+        _CACHE["last_timestamp"] = timestamp_display
+        _CACHE["last_analysis"] = analysis
+
+        return {
+            "ok": True,
+            "timestamp": timestamp_display,
+            "source_url": source_url,
+            "md5": img_md5,
+            "latest_image": image_url,
+            "analysis": analysis,
+            "weather": weather,
+        }
+
+    except requests.HTTPError as exc:
+        status_code = exc.response.status_code if exc.response is not None else "unknown"
+        fallback_analysis = _CACHE["last_analysis"] or {
+            "intensity": "ไม่พบข้อมูลเรดาร์ชั่วคราว",
+            "alert_recommended": False,
+            "wind_direction_th": deg_to_compass_th(wind_deg),
+            "upwind_summary": f"ลมจากทิศ{deg_to_compass_th(wind_deg)}" if wind_deg is not None else "รอข้อมูลทิศลม",
+            "rain_ratio_pct": 0.0,
+        }
+        return {
+            "ok": False,
+            "error": f"radar_http_{status_code}",
+            "message": f"ต้นทางเรดาร์ตอบกลับ HTTP {status_code} (อาจถูกบล็อกคำขอจากเซิร์ฟเวอร์โฮสต์)",
+            "timestamp": timestamp_display,
+            "latest_image": _CACHE["last_image_path"],
+            "analysis": fallback_analysis,
+            "weather": weather,
+        }
+
+    except Exception as exc:
+        fallback_analysis = _CACHE["last_analysis"] or {
+            "intensity": "ไม่พบข้อมูลเรดาร์ชั่วคราว",
+            "alert_recommended": False,
+            "wind_direction_th": deg_to_compass_th(wind_deg),
+            "upwind_summary": f"ลมจากทิศ{deg_to_compass_th(wind_deg)}" if wind_deg is not None else "รอข้อมูลทิศลม",
+            "rain_ratio_pct": 0.0,
+        }
+        return {
+            "ok": False,
+            "error": "radar_fetch_failed",
+            "message": str(exc),
+            "timestamp": timestamp_display,
+            "latest_image": _CACHE["last_image_path"],
+            "analysis": fallback_analysis,
+            "weather": weather,
+        }
