@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 import radar_engine
+import advanced
 
 LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
@@ -116,6 +117,10 @@ def scheduled_radar_job() -> None:
     try:
         result = radar_engine.fetch_and_analyze()
         weather = result.get("weather") or {}
+        try:
+            advanced.record(weather)
+        except (ValueError, TypeError, OSError, advanced.sqlite3.Error):
+            print("[V3] Model statistics temporarily unavailable")
         analysis = result.get("analysis") or {}
 
         should_alert = weather.get("ok") and not weather.get("stale") and (weather.get("precipitation_mm") or 0) >= 2
@@ -357,3 +362,9 @@ async def line_webhook(request: Request):
 def history():
     from pathlib import Path
     return {"frames": ["/static/radar_history/"+p.name for p in sorted(Path(radar_engine.RADAR_HISTORY_DIR).glob("radar_*.jpg"))[-24:]]}
+
+
+@app.get('/api/advanced')
+def advanced_api(lat:float=13.7563,lon:float=100.5018):
+    if not (-90<=lat<=90 and -180<=lon<=180): raise HTTPException(422,'Invalid coordinates')
+    return dict(motion=advanced.nowcast(),models=advanced.models(lat,lon),verification=advanced.verification())
