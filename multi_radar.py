@@ -85,13 +85,19 @@ def checked(feed, now):
     elif status=="no_clear_echo":
         radius=feed.get("radius_km")
         out["radius_km"]=round(radius,1) if _finite(radius,5,50) else 30
-    arrival=feed.get("arrival")
-    if status=="approaching" and isinstance(arrival,dict):
+    for label in ("arrival","departure"):
+        interval=feed.get(label)
+        if status not in ({"approaching"} if label=="arrival" else {"approaching","near_pin"}) or not isinstance(interval,dict):
+            continue
         try:
-            start,end=[datetime.fromisoformat(arrival[k]) for k in ("from","to")]
+            start,end=[datetime.fromisoformat(interval[k]) for k in ("from","to")]
             if start.tzinfo and end.tzinfo and epoch-120<=start.timestamp()<end.timestamp() and (
                 now<end.timestamp()<=now+2700 and (end-start).total_seconds()>=600):
-                out["arrival"]={"from":start.isoformat(),"to":end.isoformat()}
+                if label=="departure" and status=="approaching":
+                    previous=out.get("arrival")
+                    if not previous or datetime.fromisoformat(previous["to"])>start:
+                        continue
+                out[label]={"from":start.isoformat(),"to":end.isoformat()}
         except (ValueError,OverflowError,TypeError,KeyError,OSError):
             pass
     return out
@@ -151,6 +157,7 @@ def compare(lat, lon, now=None, deadline_seconds=14):
         if key=="rainviewer":
             # Mosaic generation times are not individual station scan times.
             row.pop("arrival",None)
+            row.pop("departure",None)
         if row["status"] in FRESH:
             preview=radar_previews.public(key,row.get("frame_at"),project[key](lat,lon),now)
             if preview is not None:

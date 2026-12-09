@@ -69,3 +69,74 @@ class EchoArrival(unittest.TestCase):
         self.assertIn("arrival",r)
         self.assertNotIn("arrival",composite._point_result(rows[-2:],lat,lon,self.t+120))
         self.assertNotIn("arrival",composite._point_result(rows,lat,lon,self.t+901))
+
+
+class EchoDeparture(unittest.TestCase):
+    t=EchoArrival.t
+
+    def station_case(self, kind="bounded", age=60):
+        point=station.CENTER.copy()
+        if kind=="clipped_scan":
+            point+=[215,0]
+        elif kind=="tangent":
+            point+=[0,4]
+        rows=[]
+        for i in range(3):
+            x=int(point[0])+51+(2-i)*14
+            if kind=="already_near":
+                x-=38
+            frame=np.zeros((800,965),dtype=bool)
+            width={"horizon":48,"overlap":7}.get(kind,11)
+            frame[395:405,x:x+width]=True
+            if kind=="hole":
+                frame[398:402,x+4:x+7]=False
+            if kind=="competing":
+                frame[421,502:505]=True
+            rows.append((self.t-600+i*300,frame))
+        return station._point_result(rows,station.STATIONS[0],point,self.t+age)
+
+    def test_station_clearance_is_after_arrival_and_conservatively_rounded(self):
+        value=self.station_case()
+        keys=("from","to")
+        en0,en1=(datetime.fromisoformat(value["arrival"][k]).timestamp() for k in keys)
+        ex0,ex1=(datetime.fromisoformat(value["departure"][k]).timestamp() for k in keys)
+        self.assertTrue(self.t<en0<en1<=ex0<ex1<=self.t+2700)
+        self.assertGreaterEqual(ex1-ex0,900)
+        self.assertEqual([ex0%300,ex1%300],[0,0])
+        self.assertNotIn("stop",value)
+
+    def test_station_no_clearance_with_hole_competitor_tangent_or_clipping(self):
+        for reason in ("hole","competing","tangent","clipped_scan","horizon","overlap"):
+            with self.subTest(reason=reason):
+                value=self.station_case(reason)
+                self.assertEqual(value["status"],"approaching")
+                self.assertIn("arrival",value)
+                self.assertNotIn("departure",value)
+
+    def test_station_no_clearance_if_already_overlapping_or_stale(self):
+        self.assertEqual(self.station_case("already_near")["status"],"near_pin")
+        self.assertNotIn("departure",self.station_case("already_near"))
+        self.assertNotIn("departure",self.station_case(age=481))
+
+    def test_composite_clearance_uses_complete_three_scan_crossing(self):
+        lat,lon=13.75,100.56
+        x,y=map(round,composite.pixel_point(lat,lon))
+        t=self.t+900  # 18:15 UTC, a verified 15-minute catalog slot
+        rows=[]
+        for i in range(3):
+            left=x+26+(2-i)*19
+            frame=np.zeros((composite.HEIGHT,composite.WIDTH),bool)
+            frame[y-4:y+5,left:left+13]=True
+            rows.append((t-1800+i*900,frame,bytes([i])))
+        def result(use, age=60):
+            return composite._point_result(use,lat,lon,t+age)
+        value=result(rows)
+        self.assertEqual(value["status"],"approaching")
+        self.assertIn("arrival",value)
+        self.assertIn("departure",value)
+        self.assertLessEqual(value["arrival"]["to"],value["departure"]["from"])
+        self.assertEqual(datetime.fromisoformat(value["departure"]["to"]).timestamp(),t+2700)
+        self.assertNotIn("departure",result(rows[-2:]))
+        self.assertNotIn("departure",result(rows,age=901))
+        rows[0][1][y+7,x:x+3]=True
+        self.assertNotIn("departure",result(rows))

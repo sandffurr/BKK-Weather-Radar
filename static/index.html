@@ -10,6 +10,7 @@
 <div class="row"><div><h2 id="pointRadarTitle">กลุ่มฝนใกล้พิกัดจากเรดาร์หลายแหล่ง</h2><small id="pointRadarLocation">กรุงเทพมหานคร</small></div><div class="radar-replay-controls"><small id="pointRadarTime">เรดาร์ตามหมุด · ทดลอง</small><button type="button" id="radarPlayAll" aria-pressed="false" aria-controls="pointRadarSources" disabled>▶ เล่นย้อนหลัง</button></div></div>
 <p id="pointRadarStatus" role="status">กำลังตรวจเรดาร์รอบหมุด</p>
 <p id="pointRadarArrival" class="muted">ช่วงที่กลุ่มฝนอาจเข้าใกล้จากเรดาร์: รอข้อมูลหลายเฟรม</p>
+<p id="pointRadarDeparture" class="muted">ช่วงที่กลุ่มฝนอาจเคลื่อนพ้น: รอข้อมูลหลายเฟรม</p>
 
 <div class="metrics" id="pointRadarSources">
  <div class="metric" data-radar-source="tmd_composite"><a href="https://weather.tmd.go.th/composite/index_composite.html" target="_blank" rel="noopener">เรดาร์รวมกรมอุตุฯ</a><b data-reading>กำลังโหลด</b><small data-time></small><a data-preview class="radar-preview" target="_blank" rel="noopener" hidden><img loading="lazy" decoding="async" alt=""><span class="radar-preview-pin" aria-hidden="true" hidden></span></a><small data-replay-time class="radar-replay-time" hidden></small></div>
@@ -189,7 +190,7 @@ $('radarPlayAll').onclick=()=>{
 setInterval(advanceRadarLoops,1050);
 function renderPointRadar(){
  if(!rdData)return;
- const active=[], wet=[], near=[], approaching=[], clear=[], windows=[];
+ const active=[], wet=[], near=[], approaching=[], clear=[], windows=[], passages=[];
  for(const key of radarSources){
   const item=$('pointRadarSources').querySelector('[data-radar-source="'+key+'"]');
   const d=rdData.sources?.[key]||{}, at=Date.parse(d.frame_at||'');
@@ -202,17 +203,21 @@ function renderPointRadar(){
       reason==='timeout'?'แหล่งข้อมูลตอบช้า':'ยังไม่มีภาพที่ยืนยันได้';
   }else{
    active.push(key);
+   const ageLimit=(key==='tmd_composite'?15:8)*60000;
+   const readWindow=(interval,arr)=>{
+    const from=Date.parse(interval?.from||''),to=Date.parse(interval?.to||'');
+    if(key!=='rainviewer'&&Date.now()<=at+ageLimit&&Number.isFinite(from)&&Number.isFinite(to)&&from<to&&to>Date.now()){
+     arr.push({key,from,to});
+    }
+   };
+   if(d.status==='near_pin'||d.status==='approaching')readWindow(d.departure,passages);
    if(d.status==='near_pin'){
     near.push(key);wet.push(key);reading='พบกลุ่มฝนในระยะประมาณ '+d.near_km+' กม.';
    }else if(d.status==='approaching'||d.status==='echo_nearby'){
     wet.push(key);
     if(d.status==='approaching'){
      approaching.push(key);
-     const from=Date.parse(d.arrival?.from||''),to=Date.parse(d.arrival?.to||'');
-     const ageLimit=(key==='tmd_composite'?15:8)*60000;
-     if(key!=='rainviewer'&&Date.now()<=at+ageLimit&&Number.isFinite(from)&&Number.isFinite(to)&&from<to&&to>Date.now()){
-      windows.push({key,from,to});
-     }
+     readWindow(d.arrival,windows);
     }
     reading=(d.status==='approaching'?'มีแนวโน้มเข้าหาจาก':'พบกลุ่มฝน')
       +(d.direction?'ทาง'+d.direction:'')
@@ -228,13 +233,19 @@ function renderPointRadar(){
  radarReplayButton();
  $('pointRadarTime').textContent='มีภาพใช้วิเคราะห์ '+active.length+' จาก '+radarSources.length+' แหล่ง';
  const names=a=>a.map(k=>radarLabels[k]).join(', ');
- const clock=(t)=>bkkTime.format(t)+' น.';
- const hint=windows.map(w=>radarLabels[w.key]+' '+(w.from<=Date.now()?'ช่วงนี้':clock(w.from))+' ถึง '+clock(w.to)).join(' · ');
- const arrivalText=hint?'ช่วงที่กลุ่มฝนอาจเข้าใกล้จากเรดาร์: '+hint
-   +(wet.length&&clear.length?' · บางแหล่งยังไม่เห็นสัญญาณชัด':'')+' (โดยประมาณ)'
+ const intervalText=w=>{
+  const now=Date.now(),lo=Math.max(0,5*Math.floor((w.from-now)/300000));
+  const hi=Math.max(5,5*Math.ceil((w.to-now)/300000));
+  return radarLabels[w.key]+' '+(lo?'อีกประมาณ '+lo+'–'+hi+' นาที':'ช่วงนี้ถึงอีกประมาณ '+hi+' นาที');
+ };
+ const hint=windows.map(intervalText).join(' · ');
+ const disputed=wet.length&&clear.length?' · บางแหล่งยังไม่เห็นสัญญาณชัด':'';
+ const arrivalText=hint?'กลุ่มฝนอาจเข้าใกล้ราว 5 กม. จากหมุด: '+hint+disputed
    :'ช่วงที่กลุ่มฝนอาจเข้าใกล้จากเรดาร์: ยังประเมินไม่ได้จากภาพที่มี';
+ const passText=passages.length?'กลุ่มฝนนี้อาจเคลื่อนพ้นพื้นที่รอบหมุด: '+passages.map(intervalText).join(' · ')+' (ไม่ยืนยันว่าฝนหยุด)'
+   :'ช่วงที่กลุ่มฝนอาจเคลื่อนพ้น: ยังประเมินไม่ได้จากภาพที่มี';
  if($('pointRadarArrival').textContent!==arrivalText)$('pointRadarArrival').textContent=arrivalText;
-
+ if($('pointRadarDeparture').textContent!==passText)$('pointRadarDeparture').textContent=passText;
  if(!active.length)rdMessage('ยังไม่มีภาพที่สดและครอบคลุมหมุดนี้ ใช้พยากรณ์จากแบบจำลองด้านบนได้');
  else if(wet.length&&clear.length)rdMessage('บางแหล่งพบกลุ่มฝน บางแหล่งยังไม่เห็นสัญญาณชัด · ดูเวลาของแต่ละภาพประกอบ');
  else if(near.length)rdMessage('พบกลุ่มฝนใกล้หมุดจาก '+names(near)+' · ยังไม่ใช่การยืนยันว่าฝนตกที่หมุด');
@@ -249,6 +260,7 @@ async function loadPointRadar(){
   rdKey=key;rdData=null;rdMessage('กำลังตรวจเรดาร์รอบหมุด');
   $('pointRadarTime').textContent='เรดาร์ตามหมุด · ทดลอง';
   $('pointRadarArrival').textContent='ช่วงที่กลุ่มฝนอาจเข้าใกล้จากเรดาร์: รอข้อมูลหลายเฟรม';
+  $('pointRadarDeparture').textContent='ช่วงที่กลุ่มฝนอาจเคลื่อนพ้น: รอข้อมูลหลายเฟรม';
   $('pointRadarSources').querySelectorAll('[data-reading]').forEach(e=>{e.textContent='กำลังโหลด';});
   $('pointRadarSources').querySelectorAll('[data-time]').forEach(e=>{e.textContent='';});
   $('pointRadarSources').querySelectorAll('[data-radar-source]').forEach(e=>clearLoop(e,e.dataset.radarSource));

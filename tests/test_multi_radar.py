@@ -64,3 +64,20 @@ class MultiRadarTests(TestCase):
             out=m.compare(13.752,100.569,now=now)
         self.assertEqual(interval,out["sources"]["nong_khaem"]["arrival"])
         self.assertNotIn("arrival",out["sources"]["rainviewer"])
+
+    def test_departure_only_after_separate_qualified_arrival(self):
+        now=self.now
+        t=lambda m:datetime.fromtimestamp(now+m*60,timezone.utc).isoformat()
+        arrival={"from":t(5),"to":t(15)}
+        clear={"from":t(20),"to":t(35)}
+        both=self.row("approaching",arrival=arrival,departure=clear)
+        self.assertEqual(clear,m.checked(both,now)["departure"])
+        self.assertNotIn("departure",m.checked(self.row("approaching",departure=clear),now))
+        self.assertNotIn("departure",m.checked(self.row("approaching",arrival=arrival,departure={"from":t(10),"to":t(24)}),now))
+        self.assertNotIn("departure",m.checked(self.row("echo_nearby",arrival=arrival,departure=clear),now))
+        with patch.object(m.tmd_composite_radar,"status",return_value=both), \
+             patch.object(m.tmd_station_radar,"statuses",return_value={"nong_khaem":both}), \
+             patch.object(m.point_radar,"status",return_value=both):
+            out=m.compare(13.752,100.569,now=now)
+        self.assertIn("departure",out["sources"]["nong_khaem"])
+        self.assertNotIn("departure",out["sources"]["rainviewer"])

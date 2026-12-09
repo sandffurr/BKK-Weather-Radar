@@ -2,7 +2,8 @@
 
 The latitude/longitude is used only locally. Direction describes previous scan
 movement. An optional broad, conditional window describes echo entry into
-the area around the pin, not whether/when surface rain is guaranteed.
+the area around the pin and when that echo may clear it. Neither predicts
+when surface rain will start or stop.
 """
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +21,7 @@ import zlib
 
 import cv2
 import radar_previews
-from radar_arrival import arrival_window
+from radar_arrival import arrival_window, departure_window
 import numpy as np
 from PIL import Image
 import requests
@@ -255,7 +256,8 @@ def _point_result(frames, station, point, now, reason=None):
     x,y=np.rint(point).astype(int)
     pad=math.ceil((RADIUS_KM+16)/KM_PX)
     x0,y0=max(76,x-pad),max(0,y-pad)
-    box=np.s_[y0:min(SIZE[1],y+pad+1),x0:min(SIZE[0],x+pad+1)]
+    x1,y1=min(SIZE[0],x+pad+1),min(SIZE[1],y+pad+1)
+    box=np.s_[y0:y1,x0:x1]
     if not (76<=x-100 and x+100<SIZE[0] and y-100>=0 and y+100< SIZE[1]):
         return dict(data,reason="out_of_area")
     if x+100>=765 and y+100>=674:
@@ -280,8 +282,10 @@ def _point_result(frames, station, point, now, reason=None):
     good=dict(data,direction=_direction(dx,dy),
               distance_low=max(PIN_KM,bracket-5),distance_high=bracket+10)
     if len(frames)>=3 and frames[-1][0]-frames[-2][0]==300 and frames[-2][0]-frames[-3][0]==300:
-        earlier=_track(cell,_components(frames[-2][1][box]))
-        oldest=_track(earlier,_components(frames[-3][1][box])) if earlier is not None else None
+        masks=tuple(frame[box] for _,frame in frames[-3:])
+        old_groups,middle_groups=(_components(mask) for mask in masks[:2])
+        earlier=_track(cell,middle_groups)
+        oldest=_track(earlier,old_groups) if earlier is not None else None
         if oldest is not None:
             a,b,c=oldest[0],earlier[0],cell[0]
             p,q=b-a,c-b
@@ -303,6 +307,21 @@ def _point_result(frames, station, point, now, reason=None):
                 )
                 if timing is not None:
                     good["arrival"] = timing
+                    # The crescent at the station scan edge and masks for map
+                    # labels/legend are not evidence of a bounded echo.
+                    full_crop=(x0,y0,x1,y1)==(x-pad,y-pad,x+pad+1,y+pad+1)
+                    full_scan=all(np.linalg.norm(np.array([a,b])-CENTER)<394
+                                  for a in (x0,x1-1) for b in (y0,y1-1))
+                    no_overlays=x0>=78 and (x1<=763 or y1<=672)
+                    if (full_crop and full_scan and no_overlays
+                            and _track(oldest,middle_groups) is earlier and _track(earlier,groups) is cell):
+                        clearing=departure_window(
+                            end, now, (oldest,earlier,cell), masks, target, KM_PX,
+                            p*KM_PX/5, q*KM_PX/5, arrival=timing, cadence_minutes=5,
+                            spatial_error_km=4, max_age_minutes=8, rounding_minutes=5,
+                        )
+                        if clearing is not None:
+                            good["departure"] = clearing
                 return dict(good,status="approaching")
     return dict(good,status="echo_nearby")
 

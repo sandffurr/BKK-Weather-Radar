@@ -17,7 +17,7 @@ from urllib.error import URLError
 
 import cv2
 import radar_previews
-from radar_arrival import arrival_window
+from radar_arrival import arrival_window, departure_window
 import numpy as np
 from PIL import Image
 import requests
@@ -264,7 +264,8 @@ def _point_result(frames, lat, lon, now):
     if len(frames) == 3 and len({row[2] for row in frames}) == 3 and all(
         b[0] - a[0] == 900 for a, b in zip(frames, frames[1:])
     ) and (x0, y0, x1, y1) == (x-bx, y-by, x+bx+1, y+by+1):
-        first, middle = (_components(full[window]) for _, full, _ in frames[:2])
+        masks=tuple(full[window] for _,full,_ in frames)
+        first,middle=(_components(mask) for mask in masks[:2])
         approaching = None
         for cell in local[:8]:
             if cell[1] > 4000:
@@ -291,6 +292,7 @@ def _point_result(frames, lat, lon, now):
                     # Competing approaching echoes do not give a single
                     # confident timing window for this result.
                     approaching.pop("arrival",None)
+                    approaching.pop("departure",None)
                     return approaching
                 approaching = nearby(cell,"approaching")
                 timing = arrival_window(
@@ -300,6 +302,13 @@ def _point_result(frames, lat, lon, now):
                 )
                 if timing is not None:
                     approaching["arrival"] = timing
+                    clearing=departure_window(
+                        stamp, now, (old,prev,cell), masks, point, scale, u, v,
+                        arrival=timing, cadence_minutes=15, spatial_error_km=2,
+                        max_age_minutes=15, rounding_minutes=10,
+                    )
+                    if clearing is not None:
+                        approaching["departure"] = clearing
         if approaching is not None:
             return approaching
     return nearby(near, "echo_nearby")
