@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>เรดาร์ฝน กทม. (หนองแขม)</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 16px; }
+    .container { max-width: 640px; margin: 0 auto; }
+    .card { background: #1e293b; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .radar-box { position: relative; width: 100%; overflow: hidden; border-radius: 8px; background: #090d16; }
+    .radar-box img { width: 100%; display: block; }
+    .pin { position: absolute; width: 14px; height: 14px; background: #ef4444; border: 2px solid #fff; border-radius: 50%; transform: translate(-50%, -50%); box-shadow: 0 0 10px #ef4444; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button { background: #0284c7; color: #fff; border: none; padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+    button.secondary { background: #334155; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 10px; }
+    .stat { background: #0f172a; padding: 12px; border-radius: 8px; text-align: center; }
+    .meta { font-size: 0.85rem; color: #94a3b8; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h2 style="margin: 0 0 8px 0;">เรดาร์หนองแขม & พยากรณ์อากาศ</h2>
+      <div id="status-text" style="color: #38bdf8; font-weight: 600;">กำลังโหลดข้อมูล...</div>
+      <div class="controls">
+        <button onclick="loadRadarData(13.7563, 100.5018)">กรุงเทพฯ (เริ่มต้น)</button>
+        <button onclick="useCurrentLocation()">ใช้ตำแหน่งปัจจุบัน (GPS)</button>
+        <button class="secondary" onclick="togglePlay()" id="play-btn">หยุดเล่นภาพ</button>
+      </div>
+      <div class="meta" id="loc-info">พิกัด: 13.7563, 100.5018</div>
+    </div>
+
+    <div class="card">
+      <div class="radar-box">
+        <img id="radar-img" src="" alt="Radar Nongkhaem" />
+        <div id="user-pin" class="pin" style="top: 50%; left: 50%;" title="ตำแหน่งที่เลือก"></div>
+      </div>
+      <div class="meta" id="frame-info" style="text-align: center;">เฟรม: -</div>
+    </div>
+
+    <div class="card">
+      <h3 style="margin: 0;">สภาพอากาศ ณ พิกัดนี้</h3>
+      <div class="grid">
+        <div class="stat"><div>อุณหภูมิ</div><strong id="temp">-</strong></div>
+        <div class="stat"><div>ความชื้น</div><strong id="humidity">-</strong></div>
+        <div class="stat"><div>ความเร็วลม</div><strong id="wind-speed">-</strong></div>
+        <div class="stat"><div>ทิศทางลม</div><strong id="wind-dir">-</strong></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let frames = [];
+    let currentIdx = 0;
+    let isPlaying = true;
+
+    async function loadRadarData(lat = 13.7563, lon = 100.5018) {
+      document.getElementById("status-text").innerText = "กำลังอัปเดตข้อมูลเรดาร์และสภาพอากาศ...";
+      document.getElementById("loc-info").innerText = `พิกัด: ${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+
+      try {
+        const res = await fetch(`/api/radar?lat=${lat}&lon=${lon}`);
+        const data = await res.json();
+
+        document.getElementById("status-text").innerText = `${data.analysis.status} (${data.timestamp})`;
+        frames = data.history_images || [];
+        currentIdx = Math.max(0, frames.length - 1);
+        updateFrame();
+
+        const pin = document.getElementById("user-pin");
+        pin.style.left = data.pixel_pos.x_pct + "%";
+        pin.style.top = data.pixel_pos.y_pct + "%";
+
+        const w = data.weather || {};
+        document.getElementById("temp").innerText = (w.temperature_2m ?? "-") + " °C";
+        document.getElementById("humidity").innerText = (w.relative_humidity_2m ?? "-") + " %";
+        document.getElementById("wind-speed").innerText = (w.wind_speed_10m ?? "-") + " km/h";
+        document.getElementById("wind-dir").innerText = (w.wind_direction_10m ?? "-") + "°";
+      } catch (err) {
+        document.getElementById("status-text").innerText = "ไม่สามารถโหลดข้อมูลได้ โปรดตรวจสอบการเชื่อมต่อหรือ URL เรดาร์";
+      }
+    }
+
+    function updateFrame() {
+      if (!frames.length) return;
+      document.getElementById("radar-img").src = frames[currentIdx];
+      document.getElementById("frame-info").innerText = `ภาพที่ ${currentIdx + 1} จาก ${frames.length}`;
+    }
+
+    setInterval(() => {
+      if (isPlaying && frames.length > 1) {
+        currentIdx = (currentIdx + 1) % frames.length;
+        updateFrame();
+      }
+    }, 600);
+
+    function togglePlay() {
+      isPlaying = !isPlaying;
+      document.getElementById("play-btn").innerText = isPlaying ? "หยุดเล่นภาพ" : "เล่นภาพเคลื่อนไหว";
+    }
+
+    function useCurrentLocation() {
+      if (!navigator.geolocation) {
+        alert("เบราว์เซอร์นี้ไม่รองรับ GPS");
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => loadRadarData(pos.coords.latitude, pos.coords.longitude),
+        () => alert("ไม่สามารถดึงตำแหน่งปัจจุบันได้ กรุณาอนุญาตการเข้าถึงตำแหน่ง")
+      );
+    }
+
+    loadRadarData();
+  </script>
+</body>
+</html>
