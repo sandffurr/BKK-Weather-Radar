@@ -241,6 +241,24 @@ def _direction(dx, dy):
            "ใต้","ตะวันตกเฉียงใต้","ตะวันตก","ตะวันตกเฉียงเหนือ")
     return words[int((math.degrees(math.atan2(dx,-dy))+22.5)%360//45)]
 
+def _approach(cell, earlier, oldest, target, nearest):
+    a,b,c=oldest[0],earlier[0],cell[0]
+    p,q=b-a,c-b
+    dp,dq=float(np.linalg.norm(p)),float(np.linalg.norm(q))
+    near_before,near_middle,distance=nearest(oldest),nearest(earlier),nearest(cell)
+    trajectory=p+q
+    unit=trajectory/max(1e-9,float(np.linalg.norm(trajectory)))
+    toward=target-c
+    ahead=float(np.dot(toward,unit))
+    cross_km=float(np.linalg.norm(toward-ahead*unit))*KM_PX
+    if (ahead>0 and cross_km<=6 and dp>3 and dq>3 and float(np.dot(p,q))/(dp*dq)>.65 and
+        near_before>near_middle+1 and near_middle>distance+1 and
+        near_before-distance>=4 and
+        np.linalg.norm(a-target)-np.linalg.norm(c-target)>=4/KM_PX):
+        return p*KM_PX/5, q*KM_PX/5
+    return None
+
+
 def _point_result(frames, station, point, now, reason=None):
     data = {"status":"unavailable","source":station.url,"frame_at":None,"expires_at":None}
     if not frames:
@@ -273,57 +291,56 @@ def _point_result(frames, station, point, now, reason=None):
     nearby=sorted((c for c in groups if nearest(c)<=RADIUS_KM),key=nearest)
     if not nearby:
         return dict(data,status="no_clear_echo")
-    cell=nearby[0]
-    distance=nearest(cell)
-    if distance<=PIN_KM:
+    if nearest(nearby[0])<=PIN_KM:
         return dict(data,status="near_pin",near_km=PIN_KM)
-    dx,dy=cell[0]-target
-    bracket=5*math.floor(distance/5)
-    good=dict(data,direction=_direction(dx,dy),
-              distance_low=max(PIN_KM,bracket-5),distance_high=bracket+10)
-    if len(frames)>=3 and frames[-1][0]-frames[-2][0]==300 and frames[-2][0]-frames[-3][0]==300:
-        masks=tuple(frame[box] for _,frame in frames[-3:])
-        old_groups,middle_groups=(_components(mask) for mask in masks[:2])
+
+    def describe(cell, status):
+        dx,dy=cell[0]-target
+        bracket=5*math.floor(nearest(cell)/5)
+        return dict(data,status=status,direction=_direction(dx,dy),
+                    distance_low=max(PIN_KM,bracket-5),distance_high=bracket+10)
+
+    fallback=describe(nearby[0],"echo_nearby")
+    recent=frames[-3:]
+    if len(recent)<3 or any(b[0]-a[0]!=300 for a,b in zip(recent,recent[1:])):
+        return fallback
+    masks=tuple(frame[box] for _,frame in recent)
+    old_groups,middle_groups=(_components(mask) for mask in masks[:2])
+    match=None
+    for cell in nearby[:8]:
         earlier=_track(cell,middle_groups)
         oldest=_track(earlier,old_groups) if earlier is not None else None
-        if oldest is not None:
-            a,b,c=oldest[0],earlier[0],cell[0]
-            p,q=b-a,c-b
-            dp,dq=float(np.linalg.norm(p)),float(np.linalg.norm(q))
-            near_before,near_middle=nearest(oldest),nearest(earlier)
-            trajectory=p+q
-            unit=trajectory/max(1e-9,float(np.linalg.norm(trajectory)))
-            toward=target-c
-            ahead=float(np.dot(toward,unit))
-            cross_km=float(np.linalg.norm(toward-ahead*unit))*KM_PX
-            if (ahead>0 and cross_km<=6 and dp>3 and dq>3 and float(np.dot(p,q))/(dp*dq)>.65 and
-                near_before>near_middle+1 and near_middle>distance+1 and
-                near_before-distance>=4 and
-                np.linalg.norm(a-target)-np.linalg.norm(c-target)>=4/KM_PX):
-                timing = arrival_window(
-                    end, now, (cell[2]-target)*KM_PX, p*KM_PX/5, q*KM_PX/5,
-                    cadence_minutes=5, spatial_error_km=4, max_age_minutes=8,
-                    rounding_minutes=5,
-                )
-                if timing is not None:
-                    good["arrival"] = timing
-                    # The crescent at the station scan edge and masks for map
-                    # labels/legend are not evidence of a bounded echo.
-                    full_crop=(x0,y0,x1,y1)==(x-pad,y-pad,x+pad+1,y+pad+1)
-                    full_scan=all(np.linalg.norm(np.array([a,b])-CENTER)<394
-                                  for a in (x0,x1-1) for b in (y0,y1-1))
-                    no_overlays=x0>=78 and (x1<=763 or y1<=672)
-                    if (full_crop and full_scan and no_overlays
-                            and _track(oldest,middle_groups) is earlier and _track(earlier,groups) is cell):
-                        clearing=departure_window(
-                            end, now, (oldest,earlier,cell), masks, target, KM_PX,
-                            p*KM_PX/5, q*KM_PX/5, arrival=timing, cadence_minutes=5,
-                            spatial_error_km=4, max_age_minutes=8, rounding_minutes=5,
-                        )
-                        if clearing is not None:
-                            good["departure"] = clearing
-                return dict(good,status="approaching")
-    return dict(good,status="echo_nearby")
+        if oldest is None or _track(earlier,groups) is not cell or _track(oldest,middle_groups) is not earlier:
+            continue
+        velocity=_approach(cell,earlier,oldest,target,nearest)
+        if velocity is None:
+            continue
+        if match is not None:
+            return describe(match[0],"approaching")
+        match=cell,earlier,oldest,velocity
+    if match is None:
+        return fallback
+
+    cell,earlier,oldest,(u,v)=match
+    result=describe(cell,"approaching")
+    # Additional unexamined echoes could also cross the pin.
+    if len(nearby)>8:
+        return result
+    parameters=dict(cadence_minutes=5,spatial_error_km=4,max_age_minutes=8,rounding_minutes=5)
+    timing=arrival_window(end,now,(cell[2]-target)*KM_PX,u,v,**parameters)
+    if timing is None:
+        return result
+    result["arrival"]=timing
+    full_crop=(x0,y0,x1,y1)==(x-pad,y-pad,x+pad+1,y+pad+1)
+    full_scan=all(np.linalg.norm(np.array([a,b])-CENTER)<394
+                  for a in (x0,x1-1) for b in (y0,y1-1))
+    no_overlays=x0>=78 and (x1<=763 or y1<=672)
+    if full_crop and full_scan and no_overlays:
+        clearing=departure_window(end,now,(oldest,earlier,cell),masks,target,KM_PX,
+                                  u,v,arrival=timing,**parameters)
+        if clearing is not None:
+            result["departure"]=clearing
+    return result
 
 def statuses(lat, lon, now=None):
     """Current independently verified station statuses; now is unix seconds."""
