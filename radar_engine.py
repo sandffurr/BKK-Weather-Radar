@@ -13,7 +13,7 @@ import numpy as np
 import requests
 from PIL import Image
 
-RADAR_PAGE_URL = "https://weather.bangkok.go.th/radar/RadarHighResolutionNk.aspx"
+RADAR_PAGE_URL = "https://weather.tmd.go.th/bma_nkLoop.php"
 RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
