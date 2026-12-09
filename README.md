@@ -64,3 +64,17 @@ decisions. Use this public data noncommercially under source terms.
 BMA server-side access was challenged, so BMA_DIRECT_ENABLED defaults to off;
 toggle it only if BMA confirms a permitted direct access method. Authenticated
 uploads from an authorized source continue to take priority while recent.
+
+### เรดาร์ตามหมุด (ทดลอง, เฉพาะเว็บ)
+
+การ์ด “กลุ่มฝนใกล้พิกัดจากเรดาร์” ใช้ภาพย้อนหลังที่มีพิกัดจาก
+[RainViewer](https://www.rainviewer.com/api/weather-maps-api.html)
+แยกจากภาพหนองแขมและช่วงเวลาฝนที่พยากรณ์โดย Open-Meteo
+ตรวจหากลุ่มสัญญาณรอบหมุด และแสดงแนวโน้มเข้าหาหมุดเมื่อภาพล่าสุดสามภาพสอดคล้องกัน
+เวลาของ RainViewer เป็นเวลาสร้างภาพรวม ไม่ใช่เวลาตรวจจากสถานี จึงไม่มีตัวนับถอยหลังเวลาฝนเข้าหรือหยุดจากภาพ
+และไม่ใช้ผลนี้ส่งข้อความ LINE หรือยืนยันว่าฝนตกที่พื้น
+
+เซิร์ฟเวอร์ขอเฉพาะชิ้นภาพคงที่ที่ครอบคลุมกรุงเทพฯ และแคชภาพไม่กี่ชุดในหน่วยความจำ
+ไม่ส่งหมุดของผู้ใช้ให้ RainViewer และไม่เก็บคลังภาพหรือประวัติหมุดสำหรับการ์ดนี้
+ระบบจะไม่แสดงแนวโน้มจากภาพหมดอายุหรือพื้นที่ที่ไม่มีสัญญาณครอบคลุม
+การใช้แผนที่ RainViewer เป็นการใช้เพื่อการศึกษา/ชุมชนขนาดเล็กตามเงื่อนไขของผู้ให้บริการ
