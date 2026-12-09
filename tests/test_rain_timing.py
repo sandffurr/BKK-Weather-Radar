@@ -91,7 +91,7 @@ class LineLocation(unittest.TestCase):
         main._request_point("one")
         self.assertTrue(main._save_requested_point("one",13.7563,100.5018))
         data=rt.estimate(make_series([0,.8,.8,0,0]),NOW)
-        with patch.object(rt,"fetch",return_value=data) as fetch, patch.object(main,"send_line_push",return_value=True) as push:
+        with patch.object(rt,"fetch",return_value=data) as fetch, patch.object(main,"send_line_push",return_value=True) as push, patch.object(main,"_pin_radar_result",return_value={}):
             main.scheduled_point_alerts(NOW)
             main.scheduled_point_alerts(NOW+timedelta(minutes=5))
             push.assert_called_once()

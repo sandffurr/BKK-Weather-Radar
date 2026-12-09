@@ -4,12 +4,13 @@ import hmac
 import json
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from datetime import datetime
 
 import requests
 from apscheduler.schedulers.background import BackgroundScheduler
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -21,6 +22,7 @@ import tmd_radar
 import point_radar
 import multi_radar
 import radar_previews
+import line_radar
 from line_weather import (STATE_LOCK, RainEpisode, local_datetime, read_json, retry_key,
                           weather_summary, write_json)
 
@@ -154,6 +156,29 @@ def broadcast_line_alert(text: str, episode: str) -> int:
     return count
 
 
+def _pin_radar_result(coords, deadline):
+    try:
+        return multi_radar.compare(*coords, deadline_seconds=deadline)
+    except (ValueError, TypeError, OSError, RuntimeError):
+        return {}
+
+
+def _pin_forecast_reply(coords):
+    # Fetch model and radar concurrently; LINE gets a bounded result even if
+    # one provider is slow. The provider requests contain no LINE identifiers.
+    start=datetime.now(radar_engine.BKK_TZ)
+    with ThreadPoolExecutor(max_workers=1) as model:
+        f=model.submit(rain_timing.fetch,*coords,now=start)
+        radar=_pin_radar_result(coords,deadline=4.0)
+        forecast=f.result()
+    now=datetime.now(radar_engine.BKK_TZ)
+    cause=("\nOpen-Meteo จำกัดคำขอชั่วคราว" if forecast.get("reason")=="provider_rate_limited" else "")
+    return ("พยากรณ์ฝนใกล้หมุดที่ส่งไว้\n"
+            +rain_timing.format_line(forecast,now)+cause+"\n\n"
+            +line_radar.format_pin_radar(radar,now,on_demand=True)
+            +"\n\nดูเรดาร์ย้อนหลัง https://bkk-weather-radar.onrender.com/#pointRadarTitle")
+
+
 def scheduled_point_alerts(now):
     # Only opt-in, private pins. Legacy recipients keep the existing Bangkok alert.
     for target in _load_subscribers():
@@ -170,7 +195,14 @@ def scheduled_point_alerts(now):
         if _point_entry(target) != point:
             continue
         slot = rain_timing.row_time(forecast["wet_slot"]).replace(minute=0,second=0,microsecond=0)
+        radar_result = _pin_radar_result(point["point"], deadline=3.0)
+        # Still use the existing model-based trigger and cooldown. A radar
+        # lookup must never start an alert or override a last-minute opt-out.
+        if _point_entry(target) != point:
+            continue
+        radar_text=line_radar.format_pin_radar(radar_result,datetime.now(radar_engine.BKK_TZ),on_demand=False)
         message = ("🌧️ แนวโน้มฝนใกล้หมุดที่ส่งไว้\n" + rain_timing.format_line(forecast, now)
+                   + ("\n\n"+radar_text if radar_text else "")
                    + "\nพิมพ์ ปิดแจ้งเตือน เพื่อลบหมุด\nhttps://bkk-weather-radar.onrender.com/")
         if send_line_push(target, message, "point-rain:"+slot.isoformat()):
             stop = rain_timing.row_time(forecast["stop"]["to"]) if forecast.get("stop") else None
@@ -371,7 +403,7 @@ def _reply_line(reply_token, text, *, offer_location=False):
 
 LINE_HELP = (
     "คำสั่ง BKK Weather Radar\n"
-    "ฝน • ดูพยากรณ์ล่าสุด\n"
+    "ฝน • ดูพยากรณ์และเรดาร์ใกล้หมุดที่ตั้งไว้\n"
     "สถานะ • เช็กการรับแจ้งเตือน\n"
     "เปิดแจ้งเตือน • รับแจ้งเตือนกรุงเทพฯ\n"
     "แจ้งเตือนตามพิกัด • เลือกหมุดในแชตส่วนตัว\n"
@@ -440,8 +472,9 @@ def _line_event(event):
     elif command in {"ฝน", "อากาศ", "พยากรณ์", "weather"}:
         point = _point_entry(target) if private else None
         if point:
-            now = datetime.now(radar_engine.BKK_TZ)
-            reply = "พยากรณ์ฝนใกล้หมุดที่ส่งไว้\n" + rain_timing.format_line(rain_timing.fetch(*point["point"],now=now),now)
+            reply=_pin_forecast_reply(point["point"])
+            if _point_entry(target)!=point:
+                reply="หมุดถูกเปลี่ยนหรือลบแล้ว พิมพ์ ฝน อีกครั้งเพื่อดูข้อมูลล่าสุด"
         else:
             weather = radar_engine.fetch_weather_forecast()
             radar = {"timestamp": radar_engine._CACHE.get("last_timestamp"),
@@ -454,10 +487,16 @@ def _line_event(event):
     _reply_line(event.get("replyToken"), reply)
 
 
-@app.post("/callback")
-async def line_webhook(request: Request):
-    from starlette.concurrency import run_in_threadpool
+def _line_batch(events):
+    for event in events:
+        try:
+            _line_event(event)
+        except (ValueError, TypeError, OSError, AttributeError, RuntimeError):
+            print("[LINE] Could not handle an event")
 
+
+@app.post("/callback")
+async def line_webhook(request: Request, background_tasks: BackgroundTasks):
     if not LINE_CHANNEL_SECRET:
         raise HTTPException(503, "LINE not configured")
     body_bytes = await request.body()
@@ -472,8 +511,9 @@ async def line_webhook(request: Request):
         return JSONResponse({"status": "ignored"})
     if not isinstance(payload, dict) or not isinstance(payload.get("events", []), list):
         return JSONResponse({"status": "ignored"})
-    for event in payload.get("events", []):
-        await run_in_threadpool(_line_event, event)
+    events=payload.get("events",[])
+    if events:
+        background_tasks.add_task(_line_batch,events)
     return {"status": "ok"}
 
 
