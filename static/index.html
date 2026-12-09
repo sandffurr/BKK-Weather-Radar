@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>เรดาร์ฝนหนองแขม (BKK Radar)</title>
+  <title>สภาพอากาศและเรดาร์ฝน กทม.</title>
   <link rel="manifest" href="/static/manifest.json" />
   <style>
     body {
@@ -58,7 +58,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
       gap: 10px;
       margin-top: 12px;
     }
@@ -94,30 +94,30 @@
   <div class="container">
     <div class="card header">
       <div>
-        <h2 style="margin: 0;">เรดาร์ฝนหนองแขม</h2>
+        <h2 style="margin: 0;">สภาพอากาศและเรดาร์ฝน กทม.</h2>
         <div id="updatedAt" class="status-note">กำลังโหลดข้อมูล...</div>
       </div>
       <button id="refreshBtn" type="button">รีเฟรช</button>
     </div>
 
     <div class="card">
-      <div id="statusBox" class="status-note">กำลังตรวจสอบภาพเรดาร์ล่าสุด...</div>
-      <img id="radarImg" alt="ภาพเรดาร์หนองแขม" />
+      <div id="statusBox" class="status-note">กำลังตรวจสอบข้อมูล...</div>
+      <img id="radarImg" alt="ภาพเรดาร์" />
       <div class="grid">
         <div class="stat">
-          <div class="stat-label">สถานะกลุ่มฝน</div>
+          <div class="stat-label">สถานะฝน / อากาศ</div>
           <div id="rainIntensity" class="stat-value">-</div>
         </div>
         <div class="stat">
-          <div class="stat-label">สัดส่วนกลุ่มฝน</div>
-          <div id="rainRatio" class="stat-value">-</div>
+          <div class="stat-label">ปริมาณฝน 1 ชม. / โอกาสฝน</div>
+          <div id="rainDetail" class="stat-value">-</div>
         </div>
         <div class="stat">
-          <div class="stat-label">ทิศลม</div>
+          <div class="stat-label">ทิศลม / ความเร็วลม</div>
           <div id="windInfo" class="stat-value">-</div>
         </div>
         <div class="stat">
-          <div class="stat-label">อุณหภูมิ</div>
+          <div class="stat-label">อุณหภูมิ / ความชื้น</div>
           <div id="tempInfo" class="stat-value">-</div>
         </div>
       </div>
@@ -147,31 +147,39 @@
         updatedAt.textContent = "อัปเดตล่าสุด: " + (data.timestamp || "-");
 
         const analysis = data.analysis || {};
-        document.getElementById("rainIntensity").textContent = analysis.intensity || "-";
-        document.getElementById("rainRatio").textContent =
-          analysis.rain_ratio_pct !== undefined ? analysis.rain_ratio_pct + "%" : "-";
-        document.getElementById("windInfo").textContent = analysis.upwind_summary || "-";
-
         const weather = data.weather || {};
-        document.getElementById("tempInfo").textContent =
-          weather.ok && weather.temperature_c !== undefined ? weather.temperature_c + " °C" : "-";
+
+        document.getElementById("rainIntensity").textContent =
+          weather.description || analysis.intensity || "-";
+
+        const rain1h = weather.rain_1h_mm !== undefined ? weather.rain_1h_mm + " mm" : "-";
+        const popText = weather.pop_next_pct !== undefined && weather.pop_next_pct !== null
+          ? " / โอกาสฝน " + weather.pop_next_pct + "%"
+          : "";
+        document.getElementById("rainDetail").textContent = rain1h + popText;
+
+        const windSpeed = weather.wind_speed_kmh !== undefined && weather.wind_speed_kmh !== null
+          ? " (" + weather.wind_speed_kmh + " km/h)"
+          : "";
+        document.getElementById("windInfo").textContent = (analysis.upwind_summary || "-") + windSpeed;
+
+        const tempText = weather.temperature_c !== undefined ? weather.temperature_c + " °C" : "-";
+        const humText = weather.humidity_pct !== undefined ? " / ชื้น " + weather.humidity_pct + "%" : "";
+        document.getElementById("tempInfo").textContent = tempText + humText;
 
         if (data.latest_image) {
           imgEl.onerror = () => {
             imgEl.style.display = "none";
-            statusBox.textContent =
-              "โหลดไฟล์ภาพเรดาร์ไม่สำเร็จ (อาจถูกลบหลังรีสตาร์ทเซิร์ฟเวอร์) กรุณารอซิงก์รอบถัดไป";
           };
           imgEl.src = data.latest_image + "?t=" + Date.now();
           imgEl.style.display = "block";
-          statusBox.textContent = data.ok
-            ? (data.cached_upload ? "แสดงภาพเรดาร์ล่าสุด (ซิงก์จากระบบภายนอก)" : "แสดงภาพเรดาร์ล่าสุด")
-            : "แสดงภาพเรดาร์แคชล่าสุด (การดึงรอบใหม่: " + (data.message || "") + ")";
+          statusBox.textContent = "แสดงภาพเรดาร์ล่าสุดร่วมกับข้อมูลสภาพอากาศ (" + (weather.source || "OpenWeatherMap") + ")";
         } else {
           imgEl.style.display = "none";
           statusBox.textContent =
-            data.message ||
-            "ยังไม่มีภาพเรดาร์บนเซิร์ฟเวอร์ (หากโฮสต์ถูกบล็อก 403 ให้รันซิงก์ผ่าน GitHub Actions หรือเครื่องที่เข้าถึงเรดาร์ได้)";
+            "ไม่มีภาพเรดาร์บนเซิร์ฟเวอร์ — แสดงข้อมูลสภาพอากาศจาก " +
+            (weather.source || "OpenWeatherMap") +
+            (weather.error === "missing_api_key" ? " (กรุณาตั้งค่า OPENWEATHER_API_KEY บน Render)" : "");
         }
       } catch (err) {
         statusBox.textContent = "เกิดข้อผิดพลาดในการโหลดข้อมูล: " + err.message;
