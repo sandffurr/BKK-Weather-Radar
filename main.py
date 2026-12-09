@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -18,13 +19,64 @@ LINE_CHANNEL_SECRET = os.getenv("LINE_CHANNEL_SECRET", "")
 LINE_CHANNEL_ACCESS_TOKEN = os.getenv("LINE_CHANNEL_ACCESS_TOKEN", "")
 LINE_NOTIFY_USER_ID = os.getenv("LINE_NOTIFY_USER_ID", "")
 UPLOAD_TOKEN = os.getenv("RADAR_UPLOAD_TOKEN", "change-me-secret")
+SUBSCRIBERS_FILE = os.path.join("static", "line_subscribers.json")
 
 scheduler = BackgroundScheduler(timezone="Asia/Bangkok")
-_LAST_ALERT_KEY: str | None = None
+_LAST_ALERT_BY_TARGET: dict[str, str] = {}
+_SUBSCRIBERS_CACHE: list[str] = []
 
 
-def send_line_push(to_user_id: str, text: str) -> bool:
-    if not LINE_CHANNEL_ACCESS_TOKEN or not to_user_id:
+def _load_subscribers() -> list[str]:
+    global _SUBSCRIBERS_CACHE
+    targets: list[str] = []
+
+    if LINE_NOTIFY_USER_ID:
+        for item in LINE_NOTIFY_USER_ID.split(","):
+            clean = item.strip()
+            if clean and clean not in targets:
+                targets.append(clean)
+
+    if os.path.exists(SUBSCRIBERS_FILE):
+        try:
+            with open(SUBSCRIBERS_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+                if isinstance(saved, list):
+                    for item in saved:
+                        clean = str(item).strip()
+                        if clean and clean not in targets:
+                            targets.append(clean)
+        except Exception as exc:
+            print(f"[Subscribers Load Error] {exc}")
+
+    _SUBSCRIBERS_CACHE = targets
+    return list(targets)
+
+
+def _add_subscriber(target_id: str | None) -> bool:
+    if not target_id:
+        return False
+    clean = target_id.strip()
+    if not clean:
+        return False
+
+    current = _load_subscribers()
+    if clean in current:
+        return False
+
+    current.append(clean)
+    os.makedirs(os.path.dirname(SUBSCRIBERS_FILE), exist_ok=True)
+    try:
+        with open(SUBSCRIBERS_FILE, "w", encoding="utf-8") as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+    except Exception as exc:
+        print(f"[Subscribers Save Error] {exc}")
+
+    _SUBSCRIBERS_CACHE = current
+    return True
+
+
+def send_line_push(to_id: str, text: str) -> bool:
+    if not LINE_CHANNEL_ACCESS_TOKEN or not to_id:
         return False
     url = "https://api.line.me/v2/bot/message/push"
     headers = {
@@ -32,7 +84,7 @@ def send_line_push(to_user_id: str, text: str) -> bool:
         "Authorization": f"Bearer {LINE_CHANNEL_ACCESS_TOKEN}",
     }
     payload = {
-        "to": to_user_id,
+        "to": to_id,
         "messages": [{"type": "text", "text": text}],
     }
     try:
@@ -40,33 +92,57 @@ def send_line_push(to_user_id: str, text: str) -> bool:
         resp.raise_for_status()
         return True
     except Exception as exc:
-        print(f"[LINE Push Error] {exc}")
+        print(f"[LINE Push Error -> {to_id}] {exc}")
         return False
 
 
+def broadcast_line_alert(text: str, alert_key: str) -> int:
+    targets = _load_subscribers()
+    if not targets or not LINE_CHANNEL_ACCESS_TOKEN:
+        return 0
+
+    sent_count = 0
+    for target_id in targets:
+        if _LAST_ALERT_BY_TARGET.get(target_id) == alert_key:
+            continue
+        if send_line_push(target_id, text):
+            _LAST_ALERT_BY_TARGET[target_id] = alert_key
+            sent_count += 1
+            time.sleep(0.15)
+    return sent_count
+
+
 def scheduled_radar_job() -> None:
-    global _LAST_ALERT_KEY
     try:
         result = radar_engine.fetch_and_analyze()
-        if not result.get("ok"):
-            print(f"[Scheduler Notice] {result.get('error')}: {result.get('message')}")
-            return
-
+        weather = result.get("weather") or {}
         analysis = result.get("analysis") or {}
-        if analysis.get("alert_recommended"):
-            alert_key = f"{analysis.get('intensity')}|{analysis.get('wind_direction_th')}"
-            if alert_key != _LAST_ALERT_KEY and LINE_NOTIFY_USER_ID:
-                msg = (
-                    f"แจ้งเตือนเรดาร์หนองแขม\n"
-                    f"สถานะ: {analysis.get('intensity')}\n"
-                    f"สัดส่วนกลุ่มฝน: {analysis.get('rain_ratio_pct')}%\n"
-                    f"ลม: {analysis.get('upwind_summary')}\n"
-                    f"เวลา: {result.get('timestamp')}"
-                )
-                if send_line_push(LINE_NOTIFY_USER_ID, msg):
-                    _LAST_ALERT_KEY = alert_key
+
+        should_alert = bool(analysis.get("alert_recommended")) or bool(weather.get("alert_recommended"))
+        intensity = (
+            analysis.get("intensity")
+            or weather.get("intensity")
+            or weather.get("description")
+            or "แจ้งเตือนสภาพอากาศ"
+        )
+        wind_summary = analysis.get("upwind_summary") or weather.get("upwind_summary") or "-"
+        rain_1h = weather.get("rain_1h_mm")
+        temp_c = weather.get("temperature_c")
+        source_name = weather.get("source") or "OpenWeatherMap"
+
+        if should_alert:
+            alert_key = f"{intensity}|{wind_summary}|{rain_1h}"
+            msg = (
+                f"แจ้งเตือนสภาพอากาศ กทม. ({source_name})\n"
+                f"สถานะ: {intensity}\n"
+                f"ฝน 1 ชม.: {rain_1h if rain_1h is not None else '-'} mm\n"
+                f"อุณหภูมิ: {temp_c if temp_c is not None else '-'} °C\n"
+                f"ลม: {wind_summary}\n"
+                f"เวลา: {result.get('timestamp')}"
+            )
+            broadcast_line_alert(msg, alert_key)
         else:
-            _LAST_ALERT_KEY = None
+            _LAST_ALERT_BY_TARGET.clear()
     except Exception as exc:
         print(f"[Scheduler Error] {exc}")
 
@@ -74,6 +150,7 @@ def scheduled_radar_job() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     os.makedirs(radar_engine.RADAR_HISTORY_DIR, exist_ok=True)
+    _load_subscribers()
     if not scheduler.running:
         scheduler.add_job(
             scheduled_radar_job,
@@ -116,12 +193,14 @@ def api_health():
     history_files = []
     if os.path.isdir(radar_engine.RADAR_HISTORY_DIR):
         history_files = sorted(os.listdir(radar_engine.RADAR_HISTORY_DIR))
+    subscribers = _load_subscribers()
     return {
         "cached_image": radar_engine._CACHE.get("last_image_path"),
         "cached_timestamp": radar_engine._CACHE.get("last_timestamp"),
         "has_analysis": radar_engine._CACHE.get("last_analysis") is not None,
         "history_count": len(history_files),
         "latest_history_file": history_files[-1] if history_files else None,
+        "subscriber_count": len(subscribers),
     }
 
 
@@ -199,19 +278,48 @@ async def line_webhook(request: Request):
         return JSONResponse({"status": "ignored"})
 
     for event in payload.get("events", []):
+        source = event.get("source") or {}
+        user_id = source.get("userId")
+        group_id = source.get("groupId")
+        room_id = source.get("roomId")
+        target_id = group_id or room_id or user_id
+
+        added = _add_subscriber(target_id)
+        print(
+            f"[LINE Webhook] type={event.get('type')} userId={user_id} "
+            f"groupId={group_id} roomId={room_id} added={added}"
+        )
+
         if event.get("type") == "message" and event.get("message", {}).get("type") == "text":
             reply_token = event.get("replyToken")
             user_text = (event.get("message", {}).get("text") or "").strip()
-            img_path = radar_engine._CACHE.get("last_image_path")
-            ts = radar_engine._CACHE.get("last_timestamp") or "ยังไม่มีข้อมูล"
+            weather = radar_engine.fetch_weather_forecast()
             analysis = radar_engine._CACHE.get("last_analysis") or {}
+            ts = radar_engine._CACHE.get("last_timestamp") or datetime.now(radar_engine.BKK_TZ).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            )
+
+            status_text = (
+                analysis.get("intensity")
+                or weather.get("description")
+                or weather.get("intensity")
+                or "ไม่พบข้อมูล"
+            )
+            wind_text = analysis.get("upwind_summary") or weather.get("upwind_summary") or "-"
+            temp_text = (
+                f"{weather.get('temperature_c')} °C"
+                if weather.get("ok") and weather.get("temperature_c") is not None
+                else "-"
+            )
 
             reply_text = (
-                f"รับข้อความ: {user_text}\n"
-                f"เรดาร์ล่าสุด: {analysis.get('intensity', 'ไม่พบข้อมูล')}\n"
-                f"อัปเดต: {ts}\n"
-                f"ภาพ: {'พร้อมแสดงบนเว็บ' if img_path else 'รอซิงก์ภาพเรดาร์'}"
+                f"ลงทะเบียนรับแจ้งเตือนแล้ว: {target_id or 'unknown'}\n"
+                f"ข้อความ: {user_text}\n"
+                f"อากาศ/ฝน: {status_text}\n"
+                f"อุณหภูมิ: {temp_text} | ลม: {wind_text}\n"
+                f"อัปเดต: {ts}"
             )
+
             if reply_token and LINE_CHANNEL_ACCESS_TOKEN:
                 try:
                     requests.post(
