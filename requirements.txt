@@ -1,0 +1,7 @@
+fastapi
+uvicorn
+apscheduler
+requests
+opencv-python-headless
+pillow
+numpy
