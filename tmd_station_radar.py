@@ -1,7 +1,8 @@
 """Observed echoes from the two public TMD/BMA station animations.
 
 The latitude/longitude is used only locally. Direction describes previous scan
-movement, not a nowcast or a prediction of when/if surface rain will arrive.
+movement. An optional broad, conditional window describes echo entry into
+the area around the pin, not whether/when surface rain is guaranteed.
 """
 from base64 import b64decode
 from concurrent.futures import ThreadPoolExecutor
@@ -19,6 +20,7 @@ import zlib
 
 import cv2
 import radar_previews
+from radar_arrival import arrival_window
 import numpy as np
 from PIL import Image
 import requests
@@ -148,7 +150,7 @@ def _decode(body, station, thumbnail=None):
     with Image.open(io.BytesIO(body)) as im:
         if im.format != "GIF" or im.size != SIZE:
             raise ValueError("unexpected image geometry")
-        frames = []
+        frames,raster = [],[]
         # Bound frame traversal without Pillow scanning every frame of a hostile GIF.
         for i in range(MAX_FRAMES+1):
             try:
@@ -162,19 +164,23 @@ def _decode(body, station, thumbnail=None):
             if t is None or not _expected_basemap(rgb,station):
                 # Bad past frames cannot support motion; a bad latest frame
                 # must not turn into a valid older scan or a quiet status.
-                frames = []
+                frames,raster = [],[]
                 continue
             if frames and t-frames[-1][0] not in (300,600):
-                frames = []
+                frames,raster = [],[]
             frames.append((t,_echo_mask(rgb)))
             frames = frames[-5:]
+            if thumbnail is not None:
+                raster.append((t,rgb))
+                raster=raster[-4:]
     if i<2 or not frames:
         raise ValueError("scan time unreadable or altered station geometry")
     if thumbnail is not None:
-        try:
-            thumbnail.append(radar_previews.make(Image.fromarray(rgb)))
-        except (ValueError,OSError):
-            pass
+        for t,rgb in raster:
+            try:
+                thumbnail.append((t,radar_previews.make(Image.fromarray(rgb))))
+            except (ValueError,OSError):
+                continue
     return frames
 
 def _snapshot(station):
@@ -196,7 +202,7 @@ def _snapshot(station):
             value = previous
         elif thumb:
             t=value[-1][0]
-            radar_previews.publish(station.key,t,t+MAX_AGE,thumb[0])
+            radar_previews.publish_series(station.key,t,t+MAX_AGE,thumb)
         _CACHE[station.key] = (now+270, value, None)
         return value, None
 
@@ -290,6 +296,13 @@ def _point_result(frames, station, point, now, reason=None):
                 near_before>near_middle+1 and near_middle>distance+1 and
                 near_before-distance>=4 and
                 np.linalg.norm(a-target)-np.linalg.norm(c-target)>=4/KM_PX):
+                timing = arrival_window(
+                    end, now, (cell[2]-target)*KM_PX, p*KM_PX/5, q*KM_PX/5,
+                    cadence_minutes=5, spatial_error_km=4, max_age_minutes=8,
+                    rounding_minutes=5,
+                )
+                if timing is not None:
+                    good["arrival"] = timing
                 return dict(good,status="approaching")
     return dict(good,status="echo_nearby")
 

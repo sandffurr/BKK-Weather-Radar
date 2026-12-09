@@ -66,3 +66,22 @@ class PreviewTest(TestCase):
             previews.publish("rainviewer",self.stamp,self.stamp+50,preview)
             row=multi_radar.compare(13.752,100.569,now=self.stamp+1)["sources"]["rainviewer"]
             self.assertIn("preview",row)
+
+    def test_history_is_bounded_ordered_and_expires_with_latest(self):
+        stamps=[self.stamp+i*300 for i in range(7)]
+        render=previews.make(Image.new("RGB",(40,35),(220,0,0)))
+        wrong=previews.make(Image.new("RGB",(35,40),(0,220,0)))
+        until=stamps[-1]+1200
+        records=[(t,render) for t in stamps]+[(stamps[-2],wrong),(until+1,render)]
+        previews.publish_series("nong_chok",stamps[-1],until,records)
+        now=stamps[-1]+15
+        when=datetime.fromtimestamp(stamps[-1],timezone.utc).isoformat()
+        data=previews.public("nong_chok",when,(10,10),now)
+        frames=data["history"]
+        self.assertEqual(len(frames),3)  # four last slots, excluding mismatched geometry
+        self.assertEqual(frames[-1]["path"],data["path"])
+        self.assertEqual([f["frame_at"] for f in frames],sorted(f["frame_at"] for f in frames))
+        for frame in frames:
+            key=frame["path"].rsplit("/",1)[1].removesuffix(".jpg")
+            self.assertIsNotNone(previews.fetch("nong_chok",key,now=until-1))
+            self.assertIsNone(previews.fetch("nong_chok",key,now=until))

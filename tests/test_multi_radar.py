@@ -47,3 +47,20 @@ class MultiRadarTests(TestCase):
         rows["rainviewer"]=self.row("approaching")
         self.assertEqual("approaching",m.summarize(rows)["status"])
         self.assertEqual(["rainviewer"],m.summarize(rows)["approach_sources"])
+
+    def test_radar_arrival_only_when_valid_and_not_mosaic(self):
+        now=self.now
+        interval={
+            "from":datetime.fromtimestamp(now+300,timezone.utc).isoformat(),
+            "to":datetime.fromtimestamp(now+1500,timezone.utc).isoformat(),
+        }
+        row=self.row("approaching",arrival=interval)
+        self.assertEqual(interval,m.checked(row,now)["arrival"])
+        self.assertNotIn("arrival",m.checked(self.row("near_pin",arrival=interval),now))
+        self.assertNotIn("arrival",m.checked(self.row("approaching",arrival={"from":interval["to"],"to":interval["from"]}),now))
+        with patch.object(m.tmd_composite_radar,"status",return_value=row), \
+             patch.object(m.tmd_station_radar,"statuses",return_value={"nong_khaem":row}), \
+             patch.object(m.point_radar,"status",return_value=row):
+            out=m.compare(13.752,100.569,now=now)
+        self.assertEqual(interval,out["sources"]["nong_khaem"]["arrival"])
+        self.assertNotIn("arrival",out["sources"]["rainviewer"])

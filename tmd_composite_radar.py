@@ -1,4 +1,4 @@
-"""Point analysis of TMD's public rain-rate composite raster, not a forecast.
+"""Point analysis of TMD's public rain-rate composite raster, not a surface-rain forecast.
 
 Geometry and palette are the same as the TMD MapLibre monitor. The 15-minute
 catalog gives the frame time in UTC. Clear/transparent pixels are not proof of
@@ -17,6 +17,7 @@ from urllib.error import URLError
 
 import cv2
 import radar_previews
+from radar_arrival import arrival_window
 import numpy as np
 from PIL import Image
 import requests
@@ -152,7 +153,7 @@ def _snapshot(now):
                 # Numbers are rolling slots; refuse a fetch through a rotation.
                 raise ValueError("Composite changed during download")
             t=masks[-1][0]
-            radar_previews.publish("tmd_composite",t,t+MAX_AGE,previews.get(t))
+            radar_previews.publish_series("tmd_composite",t,t+MAX_AGE,list(previews.items()))
             _cache = (time.monotonic() + 150, tuple(masks))
             return _cache[1]
         except (URLError, OSError, ValueError, Image.DecompressionBombError) as exc:
@@ -264,6 +265,7 @@ def _point_result(frames, lat, lon, now):
         b[0] - a[0] == 900 for a, b in zip(frames, frames[1:])
     ) and (x0, y0, x1, y1) == (x-bx, y-by, x+bx+1, y+by+1):
         first, middle = (_components(full[window]) for _, full, _ in frames[:2])
+        approaching = None
         for cell in local[:8]:
             if cell[1] > 4000:
                 continue
@@ -285,7 +287,21 @@ def _point_result(frames, lat, lon, now):
             forward = float(ahead@vector/speed)
             lateral = math.sqrt(max(0.0, float(ahead@ahead-forward**2)))
             if forward > 0 and lateral <= NEAR_KM and forward/speed <= 45:
-                return nearby(cell, "approaching")
+                if approaching is not None:
+                    # Competing approaching echoes do not give a single
+                    # confident timing window for this result.
+                    approaching.pop("arrival",None)
+                    return approaching
+                approaching = nearby(cell,"approaching")
+                timing = arrival_window(
+                    stamp, now, (cell[2]-point)*scale, u, v,
+                    cadence_minutes=15, spatial_error_km=2, max_age_minutes=15,
+                    rounding_minutes=10,
+                )
+                if timing is not None:
+                    approaching["arrival"] = timing
+        if approaching is not None:
+            return approaching
     return nearby(near, "echo_nearby")
 
 

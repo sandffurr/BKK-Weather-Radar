@@ -1,7 +1,7 @@
 """Bounded in-memory thumbnails of the exact input used for each radar result."""
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 import io
 import math
@@ -14,6 +14,9 @@ from PIL import Image
 SOURCES = frozenset({"tmd_composite","nong_khaem","nong_chok","rainviewer"})
 _LOCK = threading.Lock()
 _FRAMES = {s:OrderedDict() for s in SOURCES}
+_SERIES = {s:OrderedDict() for s in SOURCES}
+_LIMIT=4
+
 TOKEN_RE = re.compile(r"[0-9a-f]{16}")
 
 
@@ -46,17 +49,40 @@ def make(image, bounds=None):
 
 
 def publish(source, stamp, until, holder):
-    if source not in SOURCES or holder is None:
+    publish_series(source,stamp,until,[(stamp,holder)])
+
+
+def publish_series(source, stamp, until, candidates):
+    """Keep the last few verified observation times, anchored to a current frame."""
+    if source not in SOURCES:
         return
-    bounds,body=holder
-    if not 0<len(body)<=400_000:
+    stamp=int(stamp)
+    valid={}
+    for when,holder in sorted(candidates,key=lambda f:f[0]):
+        if holder is None or when>stamp:
+            continue
+        bounds,body=holder
+        if not 0<len(body)<=400_000:
+            continue
+        mark=int(when)
+        key=hashlib.sha256(str(mark).encode()+b"\0"+body).hexdigest()[:16]
+        valid[mark]=Thumb(key,bounds,body,until)
+    if stamp not in valid:
         return
-    key=hashlib.sha256(str(stamp).encode()+b"\0"+body).hexdigest()[:16]
+    current=valid[stamp]
+    # The pin is projected into the same crop in every frame. Time, not content
+    # similarity or GIF playback milliseconds, identifies each observation.
+    keep={t:f for t,f in list(valid.items())[-_LIMIT:] if f.bounds==current.bounds}
     with _LOCK:
-        frames=_FRAMES[source]
-        frames[int(stamp)]=Thumb(key,bounds,body,until)
-        frames.move_to_end(int(stamp))
-        while len(frames)>2:
+        frames,series=_FRAMES[source],_SERIES[source]
+        for t,photo in keep.items():
+            frames[t]=photo
+            frames.move_to_end(t)
+        series[stamp]=tuple(keep)
+        series.move_to_end(stamp)
+        while len(series)>2:
+            series.popitem(last=False)
+        while len(frames)>2*_LIMIT:
             frames.popitem(last=False)
 
 
@@ -68,10 +94,19 @@ def public(source, frame_at, point, now):
     except (TypeError,ValueError,OSError,OverflowError):
         return None
     with _LOCK:
-        image=_FRAMES[source].get(t)
+        frames=_FRAMES[source]
+        image=frames.get(t)
         if not image or image.until<=now:
             return None
+        history=[]
+        for at in _SERIES[source].get(t,()):
+            f=frames.get(at)
+            if f and f.until>now and f.bounds==image.bounds:
+                history.append({"frame_at":datetime.fromtimestamp(at,timezone.utc).isoformat(),
+                                "path":f"/api/radar-preview/{source}/{f.key}.jpg"})
     result={"path":f"/api/radar-preview/{source}/{image.key}.jpg"}
+    if len(history)>=2 and history[-1]["path"]==result["path"]:
+        result["history"]=history
     x,y=point
     x0,y0,x1,y1=image.bounds
     if math.isfinite(x) and math.isfinite(y) and x0<=x<x1 and y0<=y<y1:

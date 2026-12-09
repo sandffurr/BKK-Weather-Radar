@@ -121,13 +121,15 @@ def _snapshot(now):
             scan_data = [(t, np.vstack(masks[2*i:2*i+2])) for i, (t, _) in enumerate(frames)]
             value = (scan_data, np.vstack(masks[-2:]))
             try:
-                stacked = Image.new("RGBA",(SIZE,2*SIZE))
-                for row, item in enumerate(parts[-4:-2]):
-                    with Image.open(io.BytesIO(item[1])) as original:
-                        stacked.paste(original.convert("RGBA"),(0,row*SIZE))
-                t = frames[-1][0]
-                radar_previews.publish("rainviewer",t,t+MAX_AGE,
-                                       radar_previews.make(stacked,(68,178,256,338)))
+                previews=[]
+                for i,(t,_) in enumerate(frames):
+                    stacked=Image.new("RGBA",(SIZE,2*SIZE))
+                    for row,item in enumerate(parts[2*i:2*i+2]):
+                        with Image.open(io.BytesIO(item[1])) as original:
+                            stacked.paste(original.convert("RGBA"),(0,row*SIZE))
+                    previews.append((t,radar_previews.make(stacked,(68,178,256,338))))
+                latest=frames[-1][0]
+                radar_previews.publish_series("rainviewer",latest,latest+MAX_AGE,previews)
             except (ValueError,OSError,TypeError):
                 pass
         except (URLError, ValueError, OSError, TypeError, AttributeError, Image.DecompressionBombError):

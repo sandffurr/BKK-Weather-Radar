@@ -85,6 +85,15 @@ def checked(feed, now):
     elif status=="no_clear_echo":
         radius=feed.get("radius_km")
         out["radius_km"]=round(radius,1) if _finite(radius,5,50) else 30
+    arrival=feed.get("arrival")
+    if status=="approaching" and isinstance(arrival,dict):
+        try:
+            start,end=[datetime.fromisoformat(arrival[k]) for k in ("from","to")]
+            if start.tzinfo and end.tzinfo and epoch-120<=start.timestamp()<end.timestamp() and (
+                now<end.timestamp()<=now+2700 and (end-start).total_seconds()>=600):
+                out["arrival"]={"from":start.isoformat(),"to":end.isoformat()}
+        except (ValueError,OverflowError,TypeError,KeyError,OSError):
+            pass
     return out
 
 
@@ -139,6 +148,9 @@ def compare(lat, lon, now=None, deadline_seconds=14):
                **{s.key: (lambda la,lo,station=s:tmd_station_radar.pixel_point(station,la,lo))
                   for s in tmd_station_radar.STATIONS}}
     for key,row in rows.items():
+        if key=="rainviewer":
+            # Mosaic generation times are not individual station scan times.
+            row.pop("arrival",None)
         if row["status"] in FRESH:
             preview=radar_previews.public(key,row.get("frame_at"),project[key](lat,lon),now)
             if preview is not None:
