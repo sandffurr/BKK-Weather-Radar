@@ -2,15 +2,18 @@ import hashlib
 import io
 import math
 import os
+import re
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Any
+from urllib.parse import urljoin
 
 import cv2
 import numpy as np
 import requests
 from PIL import Image
 
+RADAR_PAGE_URL = "https://weather.bangkok.go.th/radar/RadarHighResolutionNk.aspx"
 RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
 OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
@@ -18,13 +21,19 @@ BKK_TZ = timezone(timedelta(hours=7))
 RADAR_HISTORY_DIR = os.path.join("static", "radar_history")
 WEATHER_TTL_SECONDS = 600
 
-HEADERS = {
+PAGE_HEADERS = {
     "User-Agent": (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/131.0.0.0 Safari/537.36"
     ),
     "Referer": "https://weather.bangkok.go.th/",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+}
+
+IMAGE_HEADERS = {
+    "User-Agent": PAGE_HEADERS["User-Agent"],
+    "Referer": RADAR_PAGE_URL,
     "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
 }
 
@@ -43,20 +52,56 @@ _WEATHER_CACHE: dict[str, Any] = {
 
 
 def build_radar_url(now: datetime | None = None) -> str:
+    """สร้าง URL ภาพเรดาร์หนองแขมความละเอียดสูงพร้อม Timestamp ต่อท้าย"""
     dt = now or datetime.now(BKK_TZ)
     sub_sec = f"{int(dt.microsecond / 10000):02d}"
     stamp = dt.strftime("%Y%m%d%H%M%S") + sub_sec
     return f"{RADAR_HANDLER_URL}?{stamp}"
 
 
+def extract_radar_image_url_from_html(html_text: str, base_url: str = RADAR_PAGE_URL) -> str:
+    """ค้นหา URL ภาพเรดาร์หนองแขมจาก HTML ของหน้า RadarHighResolutionNk.aspx"""
+    ashx_matches = re.findall(
+        r"""['"]([^'"]*ImageHandlerNongkamHigh\.ashx[^'"]*)['"]""",
+        html_text,
+        flags=re.IGNORECASE,
+    )
+    if ashx_matches:
+        return urljoin(base_url, ashx_matches[0].replace("&amp;", "&"))
+
+    img_matches = re.findall(r"""<img[^>]+src=['"]([^'"]+)['"]""", html_text, flags=re.IGNORECASE)
+    for src in img_matches:
+        lower_src = src.lower()
+        if "nongkam" in lower_src or "radar" in lower_src or "imagehandler" in lower_src:
+            return urljoin(base_url, src.replace("&amp;", "&"))
+
+    return build_radar_url()
+
+
+def fetch_radar_bytes_from_aspx(timeout: int = 20) -> tuple[bytes, str]:
+    """เปิดหน้า RadarHighResolutionNk.aspx แกะ URL ภาพจริง แล้วดาวน์โหลดไบต์ภาพ"""
+    session = requests.Session()
+    page_resp = session.get(RADAR_PAGE_URL, headers=PAGE_HEADERS, timeout=timeout)
+    page_resp.raise_for_status()
+
+    img_url = extract_radar_image_url_from_html(page_resp.text, RADAR_PAGE_URL)
+
+    img_resp = session.get(img_url, headers=IMAGE_HEADERS, timeout=timeout)
+    img_resp.raise_for_status()
+
+    pil_img = Image.open(io.BytesIO(img_resp.content)).convert("RGB")
+    buf = io.BytesIO()
+    pil_img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue(), img_url
+
+
 def fetch_radar_bytes(timeout: int = 20) -> tuple[bytes, str]:
-    url = build_radar_url()
-    resp = requests.get(url, headers=HEADERS, timeout=timeout)
-    resp.raise_for_status()
-    return resp.content, url
+    """ดาวน์โหลดไบต์ภาพเรดาร์ โดยเริ่มจากหน้า RadarHighResolutionNk.aspx"""
+    return fetch_radar_bytes_from_aspx(timeout=timeout)
 
 
 def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
+    """ดึงข้อมูลสภาพอากาศและลมปัจจุบันจาก Open-Meteo พร้อมระบบแคชชั่วคราว"""
     cache_key = f"{round(lat, 3)},{round(lon, 3)}"
     now_ts = time.time()
 
@@ -103,6 +148,7 @@ def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout:
 
 
 def deg_to_compass_th(deg: float | None) -> str:
+    """แปลงองศาทิศทางลมเป็นทิศภาษาไทย"""
     if deg is None:
         return "ไม่ทราบทิศ"
     dirs = [
@@ -120,6 +166,7 @@ def deg_to_compass_th(deg: float | None) -> str:
 
 
 def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict[str, Any]:
+    """วิเคราะห์สัดส่วนพิกเซลกลุ่มฝนและทิศทางต้นลมจากภาพเรดาร์"""
     pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     img_np = np.array(pil_img)
     h, w, _ = img_np.shape
@@ -177,6 +224,7 @@ def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict
 
 
 def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
+    """บันทึกภาพเรดาร์ลงโฟลเดอร์ static/radar_history และคืนพาธเว็บ"""
     os.makedirs(RADAR_HISTORY_DIR, exist_ok=True)
     filename = f"radar_{timestamp_str}.jpg"
     full_path = os.path.join(RADAR_HISTORY_DIR, filename)
@@ -198,6 +246,7 @@ def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
 
 
 def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, Any]:
+    """ดึงภาพเรดาร์และข้อมูลสภาพอากาศ พร้อมดัก Error ไม่ให้แอปพัง"""
     now = datetime.now(BKK_TZ)
     timestamp_display = now.strftime("%Y-%m-%d %H:%M:%S")
     timestamp_file = now.strftime("%Y%m%d_%H%M%S")
