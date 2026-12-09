@@ -6,6 +6,7 @@ import threading
 import time
 
 import point_radar
+import radar_previews
 import tmd_composite_radar
 import tmd_station_radar
 
@@ -133,5 +134,14 @@ def compare(lat, lon, now=None, deadline_seconds=14):
     raw = {"tmd_composite":values["tmd_composite"],"rainviewer":values["rainviewer"]}
     raw.update({k:station.get(k,unavailable(station.get("reason","feed"))) for k in ("nong_khaem","nong_chok")})
     rows = {key:checked(raw.get(key), now) for key in SOURCE_IDS}
+    project = {"tmd_composite":tmd_composite_radar.pixel_point,
+               "rainviewer":point_radar.pixel_point,
+               **{s.key: (lambda la,lo,station=s:tmd_station_radar.pixel_point(station,la,lo))
+                  for s in tmd_station_radar.STATIONS}}
+    for key,row in rows.items():
+        if row["status"] in FRESH:
+            preview=radar_previews.public(key,row.get("frame_at"),project[key](lat,lon),now)
+            if preview is not None:
+                row["preview"]=preview
     result = summarize(rows)
     return {"summary":result,"sources":rows,"radargis":"not_available"}

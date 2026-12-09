@@ -2,7 +2,10 @@
 from math import isfinite, ceil
 from threading import Lock
 from time import monotonic
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+import logging
+
 import requests
 
 from line_weather import BANGKOK, local_datetime
@@ -15,6 +18,83 @@ CACHE_TTL = 150
 WET_MM = 0.1
 _CACHE = {}
 _LOCK = Lock()
+
+_PROVIDER_LOCK = Lock()
+_PROVIDER_RETRY_AT = 0.0
+_LOG = logging.getLogger("uvicorn.error")
+
+
+class ProviderThrottled(RuntimeError):
+    pass
+
+
+def provider_reason(exc):
+    if isinstance(exc, ProviderThrottled):
+        return "provider_rate_limited"
+    if isinstance(exc, requests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        if status == 429:
+            return "provider_rate_limited"
+        if status in (401, 403):
+            return "provider_denied"
+        return "provider_unavailable"
+    if isinstance(exc, requests.Timeout):
+        return "provider_timeout"
+    if isinstance(exc, requests.exceptions.JSONDecodeError):
+        return "invalid_provider_data"
+    if isinstance(exc, requests.RequestException):
+        return "provider_unavailable"
+    return "invalid_provider_data"
+
+
+def _retry_after(value):
+    if not value:
+        return 60.0
+    try:
+        delay = float(value)
+        if isfinite(delay) and delay >= 0:
+            return max(1.0, delay)
+    except (TypeError, ValueError):
+        pass
+    try:
+        retry = parsedate_to_datetime(value)
+        if retry.tzinfo is None:
+            retry = retry.replace(tzinfo=timezone.utc)
+        return max(1.0, (retry-datetime.now(timezone.utc)).total_seconds())
+    except (TypeError, ValueError, OverflowError):
+        return 60.0
+
+
+def forecast_json(url, params, timeout):
+    """Share a conservative throttle across the two Open-Meteo forecasts.
+
+    A fast transient failure is retried once if the original time budget allows.
+    A refusal or rate limit is never retried here. Never log user coordinates.
+    """
+    global _PROVIDER_RETRY_AT
+    deadline = monotonic() + timeout
+    for attempt in range(2):
+        with _PROVIDER_LOCK:
+            if monotonic() < _PROVIDER_RETRY_AT:
+                raise ProviderThrottled()
+        remaining = deadline - monotonic()
+        remaining = max(.1, remaining)
+        connect = min(2.5, remaining/2)
+        try:
+            res = requests.get(url, params=params, timeout=(connect, remaining-connect))
+            res.raise_for_status()
+        except requests.RequestException as exc:
+            status = exc.response.status_code if isinstance(exc,requests.HTTPError) and exc.response is not None else None
+            if status == 429:
+                delay = _retry_after(exc.response.headers.get("Retry-After"))
+                with _PROVIDER_LOCK:
+                    _PROVIDER_RETRY_AT = max(_PROVIDER_RETRY_AT,monotonic()+delay)
+            transient = isinstance(exc,(requests.ConnectionError,requests.Timeout)) or status in (500,502,503,504)
+            directed_pause = status is not None and exc.response.headers.get("Retry-After")
+            if not (attempt == 0 and transient and not directed_pause and deadline-monotonic() >= 2.5):
+                raise
+        else:
+            return res.json()
 
 
 def key(lat, lon):
@@ -89,18 +169,21 @@ def fetch(lat, lon, now=None):
     if entry and clock-entry[0]<CACHE_TTL:
         return estimate(entry[1],now)
     try:
-        res=requests.get(URL,params={
+        data=forecast_json(URL,{
             "latitude":coords[0], "longitude":coords[1], "timezone":"Asia/Bangkok",
             "minutely_15":"precipitation", "past_minutely_15":1, "forecast_minutely_15":13,
         },timeout=9)
-        res.raise_for_status()
-        data=res.json()
         series=data["minutely_15"]
         if not isinstance(series,dict) or data.get("minutely_15_units",{}).get("precipitation")!="mm":
-            return estimate({},now)
-    except (requests.RequestException,ValueError,TypeError,KeyError):
-        return estimate({},now)
+            return dict(estimate({},now),reason="invalid_provider_data")
+    except (ProviderThrottled,requests.RequestException,ValueError,TypeError,KeyError,AttributeError) as exc:
+        reason=provider_reason(exc)
+        if not isinstance(exc,ProviderThrottled):
+            _LOG.info("Open-Meteo rain timing unavailable: %s",reason)
+        return dict(estimate({},now),reason=reason)
     result=estimate(series,now)
+    if result["status"]=="unavailable":
+        result["reason"]="forecast_gap"
     if result["status"]!="unavailable":
         with _LOCK:
             if len(_CACHE)>=256:

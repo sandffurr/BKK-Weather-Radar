@@ -16,6 +16,7 @@ import time
 from urllib.error import URLError
 
 import cv2
+import radar_previews
 import numpy as np
 from PIL import Image
 import requests
@@ -105,9 +106,16 @@ def _frame(index):
     with Image.open(io.BytesIO(raw)) as image:
         if image.format != "PNG" or image.size != (WIDTH, HEIGHT):
             raise ValueError("Unexpected composite projection size")
-        mask = _mask(np.asarray(image.convert("RGBA")))
+        rgba = image.convert("RGBA")
+        mask = _mask(np.asarray(rgba))
+        preview = None
+        try:
+            x,y=(round(v) for v in pixel_point(13.75,100.54))
+            preview=radar_previews.make(rgba,(x-190,y-140,x+190,y+140))
+        except (ValueError,OSError):
+            pass
     fingerprint = hashlib.sha256(np.packbits(mask)).digest()
-    return mask, fingerprint
+    return mask, fingerprint, preview
 
 
 def _fresh(stamp, now):
@@ -130,16 +138,21 @@ def _snapshot(now):
             with ThreadPoolExecutor(max_workers=3) as pool:
                 # Keep the newest frame usable if one historical PNG is missing.
                 pending = [pool.submit(_frame, index) for _, index in items]
-                masks = []
+                masks, previews = [], {}
                 for (stamp, _), item in zip(items, pending):
                     try:
-                        image, fingerprint = item.result()
+                        decoded=item.result()
+                        image, fingerprint=decoded[:2]
                         masks.append((stamp, image, fingerprint))
+                        if len(decoded)>2:
+                            previews[stamp]=decoded[2]
                     except (URLError, OSError, ValueError, Image.DecompressionBombError):
                         continue
             if not masks or masks[-1][0] != items[-1][0] or _catalog() != catalog:
                 # Numbers are rolling slots; refuse a fetch through a rotation.
                 raise ValueError("Composite changed during download")
+            t=masks[-1][0]
+            radar_previews.publish("tmd_composite",t,t+MAX_AGE,previews.get(t))
             _cache = (time.monotonic() + 150, tuple(masks))
             return _cache[1]
         except (URLError, OSError, ValueError, Image.DecompressionBombError) as exc:

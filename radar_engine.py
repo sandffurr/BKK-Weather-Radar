@@ -1,6 +1,7 @@
 import hashlib
 import io
 import math
+import logging
 import os
 import re
 import time
@@ -12,6 +13,10 @@ import cv2
 import numpy as np
 import requests
 from PIL import Image
+
+from rain_timing import ProviderThrottled, forecast_json, provider_reason
+
+_LOG = logging.getLogger("uvicorn.error")
 
 RADAR_PAGE_URL = "https://weather.bangkok.go.th/radar/RadarHighResolutionNk.aspx"
 RADAR_HANDLER_URL = "https://weather.bangkok.go.th/radar/ImageHandlerNongkamHigh.ashx"
@@ -115,8 +120,7 @@ def fetch_weather_forecast(lat=13.7563, lon=100.5018, timeout=10):
         hourly="temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m",
         daily="weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,uv_index_max,sunrise,sunset")
     try:
-        r=requests.get(OPEN_METEO_URL,params=params,timeout=timeout); r.raise_for_status()
-        d=r.json(); c=d["current"]
+        d=forecast_json(OPEN_METEO_URL,params,timeout=timeout); c=d["current"]
         def rows(section):
             x=d[section]; return [{k:v[i] for k,v in x.items()} for i in range(len(x["time"]))]
         hourly=[x for x in rows("hourly") if x["time"] >= c["time"][:13]+":00"]
@@ -124,9 +128,12 @@ def fetch_weather_forecast(lat=13.7563, lon=100.5018, timeout=10):
         if len(_WEATHER_CACHE)>=256: _WEATHER_CACHE.pop(next(iter(_WEATHER_CACHE)))
         _WEATHER_CACHE[key]=(now,result)
         return result
-    except Exception:
-        if cached and now-cached[0]<3600: return dict(cached[1],stale=True)
-        return dict(ok=False,source="Open-Meteo",error="weather_unavailable")
+    except (ProviderThrottled,requests.RequestException,ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
+        reason=provider_reason(exc)
+        if not isinstance(exc,ProviderThrottled):
+            _LOG.info("Open-Meteo weather unavailable: %s",reason)
+        if cached and now-cached[0]<3600: return dict(cached[1],stale=True,reason=reason)
+        return dict(ok=False,source="Open-Meteo",error="weather_unavailable",reason=reason)
 
 
 def deg_to_compass_th(deg: float | None) -> str:

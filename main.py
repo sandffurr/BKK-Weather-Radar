@@ -20,6 +20,7 @@ import rain_timing
 import tmd_radar
 import point_radar
 import multi_radar
+import radar_previews
 from line_weather import (STATE_LOCK, RainEpisode, local_datetime, read_json, retry_key,
                           weather_summary, write_json)
 
@@ -515,3 +516,15 @@ def radar_sources(point: ForecastPoint):
         raise HTTPException(422, "Invalid coordinates")
     return JSONResponse(multi_radar.compare(round(point.lat,3),round(point.lon,3)),
                         headers={"Cache-Control":"no-store"})
+
+
+
+@app.get("/api/radar-preview/{source}/{key}.jpg")
+def radar_preview(source: str, key: str):
+    item=radar_previews.fetch(source,key)
+    if item is None:
+        raise HTTPException(404,"Radar preview expired or unavailable")
+    ttl=max(0,min(30,int(item.until-time.time())))
+    return Response(content=item.body,media_type="image/jpeg",
+                    headers={"Cache-Control":f"public, max-age={ttl}, must-revalidate",
+                             "X-Content-Type-Options":"nosniff"})

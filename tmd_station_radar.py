@@ -18,6 +18,7 @@ from http.client import HTTPException
 import zlib
 
 import cv2
+import radar_previews
 import numpy as np
 from PIL import Image
 import requests
@@ -143,7 +144,7 @@ def _fetch(station):
         raise ValueError("invalid GIF")
     return bytes(body)
 
-def _decode(body, station):
+def _decode(body, station, thumbnail=None):
     with Image.open(io.BytesIO(body)) as im:
         if im.format != "GIF" or im.size != SIZE:
             raise ValueError("unexpected image geometry")
@@ -169,6 +170,11 @@ def _decode(body, station):
             frames = frames[-5:]
     if i<2 or not frames:
         raise ValueError("scan time unreadable or altered station geometry")
+    if thumbnail is not None:
+        try:
+            thumbnail.append(radar_previews.make(Image.fromarray(rgb)))
+        except (ValueError,OSError):
+            pass
     return frames
 
 def _snapshot(station):
@@ -177,8 +183,9 @@ def _snapshot(station):
         now = time.monotonic()
         if now<at:
             return previous, reason
+        thumb=[]
         try:
-            value = _decode(_fetch(station), station)
+            value = _decode(_fetch(station), station, thumb)
         except (OSError, ValueError, SyntaxError, RuntimeError, EOFError, HTTPException,
                 Image.DecompressionBombError, cv2.error):
             # Keep last verified scans on a transient upstream error, but never
@@ -187,6 +194,9 @@ def _snapshot(station):
             return previous, "source_unavailable"
         if previous and value[-1][0]<previous[-1][0]:
             value = previous
+        elif thumb:
+            t=value[-1][0]
+            radar_previews.publish(station.key,t,t+MAX_AGE,thumb[0])
         _CACHE[station.key] = (now+270, value, None)
         return value, None
 

@@ -16,6 +16,7 @@ from urllib.error import URLError
 from urllib.request import build_opener, HTTPRedirectHandler
 
 import cv2
+import radar_previews
 import numpy as np
 from PIL import Image
 
@@ -85,7 +86,7 @@ def _tile(path, y, coverage=False):
                 raise ValueError("Unrecognized radar palette")
         out = rgba[..., 3] == 0 if coverage else echo_mask(rgba)
         out.setflags(write=False)
-        return out
+        return out, (None if coverage else data)
 
 
 def _manifest_frames(payload):
@@ -116,8 +117,19 @@ def _snapshot(now):
             jobs += [("/v2/coverage/0", y, True) for y in (Y, Y+1)]
             with ThreadPoolExecutor(max_workers=8) as pool:
                 parts = list(pool.map(lambda row: _tile(*row), jobs))
-            scan_data = [(t, np.vstack(parts[2*i:2*i+2])) for i, (t, _) in enumerate(frames)]
-            value = (scan_data, np.vstack(parts[-2:]))
+            masks = [item[0] for item in parts]
+            scan_data = [(t, np.vstack(masks[2*i:2*i+2])) for i, (t, _) in enumerate(frames)]
+            value = (scan_data, np.vstack(masks[-2:]))
+            try:
+                stacked = Image.new("RGBA",(SIZE,2*SIZE))
+                for row, item in enumerate(parts[-4:-2]):
+                    with Image.open(io.BytesIO(item[1])) as original:
+                        stacked.paste(original.convert("RGBA"),(0,row*SIZE))
+                t = frames[-1][0]
+                radar_previews.publish("rainviewer",t,t+MAX_AGE,
+                                       radar_previews.make(stacked,(68,178,256,338)))
+            except (ValueError,OSError,TypeError):
+                pass
         except (URLError, ValueError, OSError, TypeError, AttributeError, Image.DecompressionBombError):
             previous = _cache[1]
             value = previous if previous and -120 <= now-previous[0][-1][0] <= MAX_AGE else None
