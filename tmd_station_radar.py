@@ -10,16 +10,19 @@ from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import io
 import json
+import logging
 import math
 import threading
 import time
 from http.client import HTTPException
-from urllib.request import build_opener, HTTPRedirectHandler
 import zlib
 
 import cv2
 import numpy as np
 from PIL import Image
+import requests
+
+_LOG = logging.getLogger("uvicorn.error")
 
 THAI_TZ = timezone(timedelta(hours=7))
 MAX_AGE = 20 * 60
@@ -62,12 +65,6 @@ _ALLOWED = ("12","09","0123456789","0123456789","01","0123456789",
             "0123","0123456789","012","0123456789","012345","05","0","0")
 _LOCKS = {s.key: threading.Lock() for s in STATIONS}
 _CACHE = {}
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-_HTTP = build_opener(_NoRedirect())
 
 @lru_cache(maxsize=2)
 def _bank(key):
@@ -132,13 +129,19 @@ def _expected_basemap(rgb, station):
 
 def _fetch(station):
     # Fixed official URLs only. No cookies, credentials, redirects, or GPS.
-    with _HTTP.open(station.url, timeout=7) as r:
-        if r.status != 200 or r.headers.get("Content-Type","").split(";")[0].strip().lower() != "image/gif":
-            raise ValueError("unexpected content")
-        body = r.read(MAX_PAYLOAD+1)
-    if len(body)>MAX_PAYLOAD or body[:6] not in (b"GIF89a",b"GIF87a"):
-        raise ValueError("unexpected payload")
-    return body
+    with requests.get(station.url, timeout=(8,14), allow_redirects=False, stream=True) as r:
+        if r.status_code != 200:
+            raise ValueError("HTTP "+str(r.status_code))
+        if r.headers.get("Content-Type","").split(";")[0].strip().lower() != "image/gif":
+            raise ValueError("unexpected media type")
+        body = bytearray()
+        for chunk in r.iter_content(65536):
+            body.extend(chunk)
+            if len(body)>MAX_PAYLOAD:
+                raise ValueError("station animation exceeds configured size")
+    if body[:6] not in (b"GIF89a",b"GIF87a"):
+        raise ValueError("invalid GIF")
+    return bytes(body)
 
 def _decode(body, station):
     with Image.open(io.BytesIO(body)) as im:

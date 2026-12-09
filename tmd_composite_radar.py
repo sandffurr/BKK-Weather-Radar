@@ -8,16 +8,19 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import io
+import logging
 import math
 import re
 import threading
 import time
 from urllib.error import URLError
-from urllib.request import build_opener, HTTPRedirectHandler
 
 import cv2
 import numpy as np
 from PIL import Image
+import requests
+
+_LOG = logging.getLogger("uvicorn.error")
 
 SOURCE = "https://weather.tmd.go.th/composite/index_composite.html"
 ROOT = "https://weather.tmd.go.th/composite/"
@@ -41,22 +44,23 @@ _LOCK = threading.Lock()
 _cache = (0.0, None)
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
-
-
 def _read(url, limit, content_types):
-    opener = build_opener(_NoRedirect())
-    with opener.open(url, timeout=8) as res:
-        media = res.headers.get_content_type()
-        if res.status != 200 or media not in content_types:
-            raise ValueError("Unexpected composite response")
-        raw = res.read(limit + 1)
-        if not raw or len(raw) > limit:
-            raise ValueError("Composite response is empty or too large")
-        return raw
-
+    with requests.get(url, timeout=(8,12), allow_redirects=False, stream=True) as res:
+        media = res.headers.get("Content-Type","").split(";")[0].strip().lower()
+        if res.status_code != 200:
+            raise ValueError("HTTP "+str(res.status_code))
+        # The public rolling catalog is sometimes served without a media type;
+        # its parser still validates every line strictly. PNGs require image/png.
+        if media not in content_types and not (url == CATALOG and not media):
+            raise ValueError("Unexpected composite media type")
+        raw=bytearray()
+        for chunk in res.iter_content(65536):
+            raw.extend(chunk)
+            if len(raw)>limit:
+                raise ValueError("Composite response too large")
+        if not raw:
+            raise ValueError("Empty composite response")
+        return bytes(raw)
 
 def _catalog():
     raw = _read(CATALOG, 12_000, ("text/plain", "application/octet-stream"))
@@ -138,8 +142,10 @@ def _snapshot(now):
                 raise ValueError("Composite changed during download")
             _cache = (time.monotonic() + 150, tuple(masks))
             return _cache[1]
-        except (URLError, OSError, ValueError, Image.DecompressionBombError):
-            _cache = (time.monotonic() + 60, previous)
+        except (URLError, OSError, ValueError, Image.DecompressionBombError) as exc:
+            _LOG.info("TMD composite not refreshed: %s",
+                      str(exc) if isinstance(exc,ValueError) else type(exc).__name__)
+            _cache = (time.monotonic() + 90, previous)
             return previous
 
 
