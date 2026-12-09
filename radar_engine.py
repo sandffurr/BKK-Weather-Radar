@@ -16,7 +16,7 @@ OPEN_METEO_URL = "https://api.open-meteo.com/v1/forecast"
 
 BKK_TZ = timezone(timedelta(hours=7))
 RADAR_HISTORY_DIR = os.path.join("static", "radar_history")
-WEATHER_TTL_SECONDS = 600  # แคชข้อมูลสภาพอากาศ 10 นาที
+WEATHER_TTL_SECONDS = 600
 
 HEADERS = {
     "User-Agent": (
@@ -43,7 +43,6 @@ _WEATHER_CACHE: dict[str, Any] = {
 
 
 def build_radar_url(now: datetime | None = None) -> str:
-    """สร้าง URL ภาพเรดาร์หนองแขมความละเอียดสูงพร้อม Timestamp ต่อท้าย"""
     dt = now or datetime.now(BKK_TZ)
     sub_sec = f"{int(dt.microsecond / 10000):02d}"
     stamp = dt.strftime("%Y%m%d%H%M%S") + sub_sec
@@ -51,7 +50,6 @@ def build_radar_url(now: datetime | None = None) -> str:
 
 
 def fetch_radar_bytes(timeout: int = 20) -> tuple[bytes, str]:
-    """ดาวน์โหลดไบต์ของภาพเรดาร์ต้นฉบับพร้อมส่ง HTTP Headers"""
     url = build_radar_url()
     resp = requests.get(url, headers=HEADERS, timeout=timeout)
     resp.raise_for_status()
@@ -59,7 +57,6 @@ def fetch_radar_bytes(timeout: int = 20) -> tuple[bytes, str]:
 
 
 def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout: int = 10) -> dict[str, Any]:
-    """ดึงข้อมูลสภาพอากาศและลมปัจจุบันจาก Open-Meteo พร้อมระบบแคชชั่วคราว"""
     cache_key = f"{round(lat, 3)},{round(lon, 3)}"
     now_ts = time.time()
 
@@ -106,7 +103,6 @@ def fetch_weather_forecast(lat: float = 13.7563, lon: float = 100.5018, timeout:
 
 
 def deg_to_compass_th(deg: float | None) -> str:
-    """แปลงองศาทิศทางลมเป็นทิศภาษาไทย"""
     if deg is None:
         return "ไม่ทราบทิศ"
     dirs = [
@@ -124,7 +120,6 @@ def deg_to_compass_th(deg: float | None) -> str:
 
 
 def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict[str, Any]:
-    """วิเคราะห์สัดส่วนพิกเซลกลุ่มฝนและทิศทางต้นลมจากภาพเรดาร์"""
     pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
     img_np = np.array(pil_img)
     h, w, _ = img_np.shape
@@ -182,7 +177,6 @@ def analyze_radar_image(raw_bytes: bytes, wind_deg: float | None = None) -> dict
 
 
 def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
-    """บันทึกภาพเรดาร์ลงโฟลเดอร์ static/radar_history และคืนพาธเว็บ"""
     os.makedirs(RADAR_HISTORY_DIR, exist_ok=True)
     filename = f"radar_{timestamp_str}.jpg"
     full_path = os.path.join(RADAR_HISTORY_DIR, filename)
@@ -204,7 +198,6 @@ def save_radar_snapshot(raw_bytes: bytes, timestamp_str: str) -> str:
 
 
 def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, Any]:
-    """ดึงภาพเรดาร์และข้อมูลสภาพอากาศ พร้อมดัก Error ไม่ให้แอปพัง"""
     now = datetime.now(BKK_TZ)
     timestamp_display = now.strftime("%Y-%m-%d %H:%M:%S")
     timestamp_file = now.strftime("%Y%m%d_%H%M%S")
@@ -218,7 +211,7 @@ def fetch_and_analyze(lat: float = 13.7563, lon: float = 100.5018) -> dict[str, 
         if (
             img_md5 == _CACHE["last_md5"]
             and _CACHE["last_image_path"]
-            and os.path.exists(_CACHE["last_image_path"].lstrip("/"))
+            and os.path.exists(str(_CACHE["last_image_path"]).lstrip("/"))
         ):
             image_url = _CACHE["last_image_path"]
         else:
